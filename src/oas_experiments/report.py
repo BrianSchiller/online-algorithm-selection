@@ -36,27 +36,27 @@ import pandas as pd
 import yaml
 from matplotlib.figure import Figure
 
-from oas_experiments import figures
 from oas_experiments.analysis import metrics, plots, stats, style, tables
+from oas_experiments.analysis.plots import select
 from oas_experiments.analysis.tables import escape
 from oas_experiments.results import ResultError, load_experiment
 
 BY = ("stream", "protocol", "protocol_type", "method")
-COST_METRICS = ["mean_runs_per_instance", "n_retrains", "total_runs", "solved_rate"]
+EXTRA_METRICS = ["mean_runs_per_instance", "n_retrains", "solved_rate"]
 DRIFT_METRICS = ["recovery", "peak_regret", "extra_run_rate_change"]
-CONFIG_KEYS = ["run_id", "stream", "protocol", "method", "method_family"]
 
 
 class Context(NamedTuple):
     """Everything a section draws from (all frames of the whole experiment)."""
 
-    runs: pd.DataFrame  # load_experiment runs plus uses_detector
+    runs: pd.DataFrame  # runs of load_experiment
     steps: pd.DataFrame  # steps with the step metrics of add_step_metrics
-    frames: figures.Frames  # the D2 frames of the figures CLI
-    table: pd.DataFrame  # run table plus COST_METRICS
+    table: pd.DataFrame  # run table plus EXTRA_METRICS
     agg: pd.DataFrame  # aggregate of ``table`` over seeds
     segments: pd.DataFrame  # segment metrics aggregated over seeds
     drift: pd.DataFrame  # drift-point metrics aggregated over seeds
+    regret: pd.DataFrame  # aggregated rolling-regret curves
+    extra_runs: pd.DataFrame  # aggregated rolling extra-run-rate curves
     cum_regret: pd.DataFrame  # aggregated cumulative-regret curves
 
 
@@ -64,36 +64,38 @@ def load(experiment_dir: str | Path) -> Context:
     """Load an experiment and compute every frame of the report."""
     results = load_experiment(experiment_dir)
     runs = results.runs
-    frames = figures.frames_from(results)
     steps = metrics.add_step_metrics(results.steps, runs)
-    table = metrics.run_table(runs, results.steps).merge(
+    table = metrics.run_table(runs, steps).merge(
         runs[["run_id", "mean_runs_per_instance", "n_retrains"]], on="run_id"
     )
-    # every solver run, extra runs included
-    table["total_runs"] = table["mean_runs_per_instance"] * table["n_evaluated"]
-    table = table.merge(solved_rate(results.steps, runs), on="run_id", how="left")
-    keys = table[[*CONFIG_KEYS, "protocol_type", "uses_detector"]]
+    table = table.merge(solved_rate(steps, runs), on="run_id", how="left")
+    keys = table[["run_id", *BY, "method_family", "uses_detector"]]
 
     segment = metrics.segment_metrics(steps, runs).merge(keys, on="run_id")
     drift = metrics.drift_metrics(steps, runs).merge(keys, on="run_id")
     drift["extra_run_rate_change"] = (
         drift["extra_run_rate_after"] - drift["extra_run_rate_before"]
     )
+
+    def curves(column: str, window: int = metrics.WINDOW) -> pd.DataFrame:
+        return metrics.aggregate_curves(
+            metrics.rolling_curves(steps, column, window), runs
+        )
+
     return Context(
-        runs=frames.runs,
+        runs=runs,
         steps=steps,
-        frames=frames,
         table=table,
-        agg=metrics.aggregate(table, by=BY, metrics=metrics.METRICS + COST_METRICS),
+        agg=metrics.aggregate(table, by=BY, metrics=metrics.METRICS + EXTRA_METRICS),
         segments=metrics.aggregate(
             segment, by=(*BY, "segment", "label"), metrics=metrics.SEGMENT_METRICS
         ),
         drift=metrics.aggregate(
             drift, by=(*BY, "drift_index", "drift_point"), metrics=DRIFT_METRICS
         ),
-        cum_regret=metrics.aggregate_curves(
-            metrics.rolling_curves(steps, "cum_regret", window=1), runs
-        ),
+        regret=curves("regret"),
+        extra_runs=curves("extra_run"),
+        cum_regret=curves("cum_regret", window=1),
     )
 
 
@@ -110,21 +112,13 @@ def solved_rate(steps: pd.DataFrame, runs: pd.DataFrame) -> pd.DataFrame:
 
 def restrict(ctx: Context, protocol: str) -> Context:
     """The context of one protocol (every frame filtered to its runs)."""
-
-    def keep(frame: pd.DataFrame) -> pd.DataFrame:
-        return frame[frame["protocol"] == protocol]
-
-    ids = keep(ctx.runs)["run_id"]
-    return Context(
-        runs=keep(ctx.runs),
-        steps=ctx.steps[ctx.steps["run_id"].isin(ids)],
-        frames=figures.Frames(*(keep(f) for f in ctx.frames)),
-        table=keep(ctx.table),
-        agg=keep(ctx.agg),
-        segments=keep(ctx.segments),
-        drift=keep(ctx.drift),
-        cum_regret=keep(ctx.cum_regret),
-    )
+    frames = {
+        name: frame[frame["protocol"] == protocol]
+        for name, frame in ctx._asdict().items()
+        if name != "steps"  # has only run ids
+    }
+    in_protocol = ctx.steps["run_id"].isin(frames["runs"]["run_id"])
+    return Context(steps=ctx.steps[in_protocol], **frames)
 
 
 class Out(NamedTuple):
@@ -170,16 +164,9 @@ def table_env(tabular: str, caption: str) -> str:
     )
 
 
-def simple_tabular(
-    header: Sequence[str], rows: Sequence[Sequence], spec: str = ""
-) -> str:
+def simple_tabular(header: Sequence[str], rows: Sequence[Sequence], spec: str) -> str:
     """A booktabs ``tabular``; cells are escaped, except header cells."""
-    spec = spec or "l" * len(header)
-    lines = [f"\\begin{{tabular}}{{{spec}}}", "\\toprule", " & ".join(header) + " \\\\"]
-    lines.append("\\midrule")
-    lines += [" & ".join(_fmt(c) for c in row) + " \\\\" for row in rows]
-    lines += ["\\bottomrule", "\\end{tabular}"]
-    return "\n".join(lines) + "\n"
+    return tables.tabular(header, [[_fmt(c) for c in row] for row in rows], spec)
 
 
 def _fmt(value: object) -> str:
@@ -299,10 +286,6 @@ def _maximize(runs: pd.DataFrame) -> bool:
 def _pairs(runs: pd.DataFrame) -> list[tuple[str, str]]:
     pairs = runs[["stream", "protocol"]].drop_duplicates()
     return list(pairs.sort_values(["stream", "protocol"]).itertuples(index=False))
-
-
-def _select(frame: pd.DataFrame, stream: str, protocol: str) -> pd.DataFrame:
-    return frame[(frame["stream"] == stream) & (frame["protocol"] == protocol)]
 
 
 def _tag(*parts: str) -> str:
@@ -455,16 +438,14 @@ def summary(ctx: Context, out: Out) -> str:
     for protocol in sorted(runs["protocol"].unique()):
         which = "" if protocols.shape[0] == 1 else f", protocol {escape(protocol)}"
         text += table_env(
-            tables.main_table(ctx.agg, protocol, quality)[1],
+            tables.main_table(ctx.agg, protocol, quality),
             f"Main results{which} ({_seeds(runs)}). Closed gap: 1 = VBS, 0 = SBS. "
             "VBS hit: instances on which the user gets the VBS result. "
             f"{columns} Best value per column in bold.",
         )
     cost = "solver runs per instance" if quality else "solver CPU"
     text += out.figure(
-        plots.front_grid(
-            ctx.agg, hours=True, by_runs=quality, width=out.width, aspect=0.38
-        )[0],
+        plots.front_grid(ctx.agg, by_runs=quality, width=out.width)[0],
         "front",
         f"Closed gap against {cost}: up is better, left is cheaper.",
         keep_titles=not _single(ctx),
@@ -627,7 +608,7 @@ def methods(ctx: Context, out: Out) -> str:
         cells += [escape(first["method_family"])] if family else []
         cells += [_join(sorted(group["protocol"].unique()))] if several else []
         cells += [_call(first["selector_config"])]
-        rows.append(" & ".join(cells) + r" \\")
+        rows.append(cells)
     header = (
         ["Method"]
         + (["Family"] if family else [])
@@ -635,25 +616,10 @@ def methods(ctx: Context, out: Out) -> str:
         + ["Selector"]
     )
     spec = "l" * (len(header) - 1) + r">{\raggedright\arraybackslash}p{0.7\linewidth}"
-    tabular = "\n".join(
-        [
-            rf"\begin{{tabular}}{{{spec}}}",
-            r"\toprule",
-            " & ".join(header) + r" \\",
-            r"\midrule",
-            ("\n" + r"\addlinespace" + "\n").join(rows),
-            r"\bottomrule",
-            r"\end{tabular}",
-        ]
-    )
-    return (
-        r"\section{Methods}"
-        + "\n"
-        + table_env(
-            tabular + "\n",
-            "Methods and their selector settings as set in the config; "
-            "everything else is at its default.",
-        )
+    return "\\section{Methods}\n" + table_env(
+        tables.tabular(header, rows, spec, sep="\n\\addlinespace\n"),
+        "Methods and their selector settings as set in the config; "
+        "everything else is at its default.",
     )
 
 
@@ -667,7 +633,7 @@ def results(ctx: Context, out: Out) -> str:
     for protocol in sorted(ctx.runs["protocol"].unique()):
         which = f", protocol {escape(protocol)}" if several else ""
         text += table_env(
-            tables.cost_table(ctx.agg, protocol, quality)[1],
+            tables.cost_table(ctx.agg, protocol, quality),
             f"What the methods spend besides one solver run per instance{which} "
             f"({_seeds(ctx.runs)}). {extra_cpu}Overhead is selector plus "
             "detector time.",
@@ -677,8 +643,13 @@ def results(ctx: Context, out: Out) -> str:
         text += (
             _part(ctx, name, protocol)
             + out.figure(
-                plots.cumulative_regret(
-                    ctx.cum_regret, ctx.runs, name, protocol, width=out.width
+                plots.method_curves(
+                    ctx.cum_regret,
+                    ctx.runs,
+                    name,
+                    protocol,
+                    "Cumulative regret",
+                    width=out.width,
                 )[0],
                 f"cum_regret_{tag}",
                 f"{on}Cumulative regret ({_seeds(ctx.runs)}); drift points dashed.",
@@ -710,8 +681,8 @@ def drift(ctx: Context, out: Out) -> str:
     text = "\\clearpage\n\\section{Drift adaptation}\n"
     several = ctx.runs["protocol"].nunique() > 1
     for protocol in sorted(ctx.runs["protocol"].unique()):
-        detection, latex = tables.detection_table(ctx.agg, protocol)
-        if not detection.empty:
+        latex = tables.detection_table(ctx.agg, protocol)
+        if latex:
             which = f", protocol {escape(protocol)}" if several else ""
             text += table_env(
                 latex,
@@ -721,7 +692,7 @@ def drift(ctx: Context, out: Out) -> str:
                 f"only the first such signal counts, repeats are false alarms).",
             )
     for name, protocol in _pairs(ctx.runs):
-        runs = _select(ctx.runs, name, protocol)
+        runs = select(ctx.runs, name, protocol)
         if not runs["drift_points"].map(len).any():
             continue
         tag, on = _tag(name, protocol), _on(ctx, name, protocol)
@@ -733,7 +704,7 @@ def drift(ctx: Context, out: Out) -> str:
         text += _part(ctx, name, protocol)
         text += out.figure(
             plots.small_multiples(
-                ctx.frames.regret,
+                ctx.regret,
                 ctx.runs,
                 name,
                 protocol,
@@ -751,11 +722,13 @@ def drift(ctx: Context, out: Out) -> str:
         ]
         if not extra.empty:
             text += out.figure(
-                plots.extra_run_rate(
-                    ctx.frames.extra_runs,
+                plots.method_curves(
+                    ctx.extra_runs,
                     ctx.runs,
                     name,
                     protocol,
+                    "Extra-run rate",
+                    bounds=(0, 1),
                     methods=style.method_order(extra),
                     width=out.width,
                 )[0],
@@ -764,7 +737,7 @@ def drift(ctx: Context, out: Out) -> str:
                 f"{metrics.WINDOW} steps), for the methods that run extra solvers.",
             )
 
-        segments = _select(ctx.segments, name, protocol)
+        segments = select(ctx.segments, name, protocol)
         labels = segments.drop_duplicates("segment").set_index("segment")["label"]
         short = dict(zip(labels.index, _short(labels.tolist()), strict=True))
         text += table_env(
@@ -774,7 +747,7 @@ def drift(ctx: Context, out: Out) -> str:
                 "closed_gap",
                 headers={i: escape(s) for i, s in short.items()},
                 higher=True,
-            )[1],
+            ),
             f"{on}Closed gap per segment (against the SBS of the whole stream).",
         )
         text += table_env(
@@ -785,11 +758,11 @@ def drift(ctx: Context, out: Out) -> str:
                 headers={i: escape(s) for i, s in short.items()},
                 higher=True,
                 fmt="pct",
-            )[1],
+            ),
             f"{on}VBS hit rate per segment (\\%): instances on which the user "
             "gets the VBS result.",
         )
-        points = _select(ctx.drift, name, protocol)
+        points = select(ctx.drift, name, protocol)
         point_labels = points.drop_duplicates("drift_index").set_index("drift_index")
         headers = {
             i: f"\\shortstack{{{escape(short.get(i, ''))}$\\to$"
@@ -835,7 +808,7 @@ def drift(ctx: Context, out: Out) -> str:
                     headers=headers,
                     higher=higher,
                     fmt=fmt,
-                )[1],
+                ),
                 on + what,
             )
     return text

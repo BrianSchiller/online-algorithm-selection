@@ -6,7 +6,7 @@ Streams under Data Drift*.
 The methods (selectors, drift detectors, streams, the prequential evaluator)
 live in [ASF](https://github.com/BrianSchiller/asf), package `asf.online`.
 This repository holds everything specific to the thesis: experiment configs,
-the runner, results, and later dataset preparation, analysis and plots. The
+the runner, results, analysis and the report. The
 seam between the two is a saved `OnlineResult`: ASF writes and reads result
 files, this repository never does so itself.
 
@@ -24,9 +24,7 @@ src/oas_experiments/
   list.py                   python -m oas_experiments.list   (run ids of a config)
   launch.py                 python -m oas_experiments.launch (all missing runs, in parallel)
   results.py                load an experiment into DataFrames
-  datasets/                 placeholder: dataset preparation (SATCOMP)
   analysis/                 metrics.py, stats.py (see Metrics); plots.py, tables.py, style.py
-  figures.py                python -m oas_experiments.figures (all figures and tables)
   report.py                 python -m oas_experiments.report  (LaTeX/PDF report of an experiment)
 scripts/                    SLURM job array (submit.sh, slurm_array.sh)
 tests/                      tests, schema-v1 fixture results
@@ -279,17 +277,15 @@ The state of ASF itself is recorded by ASF as `meta.asf`.
 - `steps`: the per-step frames of all runs stacked, with `run_id` as the
   first column. Join with `runs` on `run_id`.
 
-`collect_runs(dir)` and `collect_steps(dir, columns=[...])` return one of the
-two. Incomplete run directories are skipped with a warning.
+Incomplete run directories are skipped with a warning.
 
 Metrics and statistics: see [Metrics](#metrics).
 
 ## Metrics
 
 `oas_experiments.analysis.metrics` and `.stats` compute every number the
-thesis reports from the frames of `load_experiment`. Defaults: `window=50`
-steps, `tolerance=0.1`, `hold=2`, `cap=0.1`, `detection_tolerance=100`, `confidence=0.95`. All are
-function parameters. Steps and drift points count from the first evaluated
+thesis reports from the frames of `load_experiment`. The defaults (window,
+tolerances, confidence) are the constants at the top of `metrics.py`. Steps and drift points count from the first evaluated
 instance, so never compare curves across protocols or streams.
 
 ```python
@@ -305,110 +301,21 @@ curves = metrics.aggregate_curves(metrics.rolling_curves(steps, "regret"), resul
 indexing, `drift_points`, `transition_intervals` (half-open `[start, end)`),
 `drift_steps` and `retrain_steps`.
 
-**Per step** (`add_step_metrics`, within each run):
+The docstrings define every metric exactly:
 
-| metric | definition |
+| function | gives |
 | --- | --- |
-| `regret` | `user_cost - vbs_cost`; `vbs_cost - user_cost` when maximising |
-| `cum_regret` | cumulative sum of `regret` |
-| `vbs_hit` | 1.0 if the user gets the VBS result (`user_cost == vbs_cost`, so a tie with the VBS counts), else 0.0; its mean is `vbs_hit_rate`, Rook et al.'s selector accuracy |
-| `extra_run` | 1.0 if more than one algorithm ran (`n_runs > 1`), else 0.0; its mean is `extra_run_rate` |
-| `extra_cpu` | `compute_cost - primary_runtime` (CPU of extra runs; NaN when maximising) |
-| `overhead_seconds` | `selector_seconds + detector_seconds` |
-| `rolling(steps, column, window)` | trailing mean over `window` steps; NaN for the first `window - 1` steps |
-
-**Per drift point** (`drift_metrics`). For a drift point `p`: `end` is the
-next drift point or the end of the stream; `start` is `p`, or for gradual
-drift the end of the transition interval that begins at `p`. Per step,
-`r = user_cost - vbs_cost` (the regret) and `d = sbs_cost - vbs_cost` (the SBS
-of the whole stream; both signs flipped when maximising). The closed gap of a
-window `[a, b)` is `G(a, b) = 1 - sum(r[a:b]) / sum(d[a:b])`, NaN if
-`sum(d[a:b]) <= 0` (the SBS is optimal on the whole window). Recovery works on
-`G`, not on raw regret, so a harder segment where regret and gap grow together
-does not count as degradation.
-
-| metric | definition |
-| --- | --- |
-| `pre_gap` | `G(max(p - window, 0), p)` (shorter at the stream start; NaN at step 0 or when the gap sum is `<= 0`) |
-| `low_gap` | smallest non-NaN `G(a, a + window)` over full windows with `p <= a` and `a + window <= end` (the trough) |
-| `peak_regret` | largest mean regret of a full `window` inside `[p, end)` |
-| `recovery` | `s - start` for the first `s >= start` such that the `hold` (default 2) consecutive, non-overlapping windows `[s + k * window, s + (k + 1) * window)`, `k = 0 .. hold - 1`, lie inside `[start, end)`, are not NaN and all have `G >= pre_gap - min(tolerance * max(pre_gap - low_gap, 0), cap)`: all but `tolerance` (default 10%) of the drop is gone, the closed gap is at most `cap` (default 0.1) below `pre_gap`, and it stays there. The closed gap has no lower bound, so without `cap` a deep drop would lower the bar far below the level before the drift; 0 = no visible degradation |
-| not measurable | `pre_gap` is NaN, or `[start, end)` is shorter than `hold * window`: `recovery` is NaN and the drift point is not counted in `n_not_recovered` |
-| not recovered | measurable, but no such `s`: `recovery` is NaN and the drift point counts in `n_not_recovered` |
-| `extra_run_rate_before` / `_after` | share of steps with `n_runs > 1` in `[p - window, p)` / `[p, min(p + window, end))` |
-
-Transition intervals that start inside the warm-start prefix have no drift
-point in the evaluated stream and are ignored.
-
-**Per run** (`run_table`): the config columns, `uses_detector` (the
-selector's `detector` parameter is set), then `closed_gap`,
-`vbs_hit_rate` (share of steps with the VBS result), `mean_user_cost` (from `OnlineResult.summary()`), `solver_cpu` (total
-`compute_cost`), `extra_cpu`, `overhead_seconds` (totals), `extra_run_rate`
-(share of steps with more than one run), `n_drift_signals`; `mean_delay`,
-`n_missed`, `n_false_alarms` (ASF's `detection_metrics` with
-`detection_tolerance`: a signal in `[p, p + tolerance]` detects `p`; NaN
-without a detector, so a detector that never fires shows all drifts missed;
-repeat signals inside a window are not false alarms), `n_false_alarms_strict`
-(only the first signal in a window detects `p`, every other signal is a false
-alarm);
-`mean_recovery` (over the drift points that recovered), `n_not_recovered`
-(measurable drift points that never recovered, see above),
-`mean_peak_regret` (over all drift points); then the `param.*` columns. Drift
-metrics are NaN for streams without drift points; CPU metrics are NaN when
-maximising.
-
-**Over seeds** (`aggregate`): grouped by `(stream, protocol, method)` (plus
-`method_family` and `uses_detector`), pooling stream and selector seeds; per metric `<m>_mean`,
-`<m>_std` (ddof 1) and `<m>_ci95` (half-width of the t-interval, NaN for
-fewer than two values), and `n` runs. `aggregate_curves` gives
-`[stream, protocol, method, method_family, uses_detector, step, mean, lo, hi]`
-with
-`lo`/`hi` = mean ∓ CI half-width per step; it refuses groups whose runs have
-different drift points.
-
-**Method comparison** (`stats`): a method's value in a (stream, protocol)
-cell is its mean over seeds; only cells where every method has a value are
-used, so filter the run table to the methods to compare first (offline
-baselines exist only warm). `mean_ranks` (1 = best, ties averaged),
-`friedman` (needs three or more methods), `wilcoxon_vs_reference`
-(two-sided signed-rank test per method against a reference, Holm-corrected
-`p_holm`; `median_diff` = method − reference). With 6 cells the smallest
-exact Wilcoxon p-value is 0.031.
-
-## Figures and tables
-
-Needs matplotlib: `pip install -e ".[analysis]"` (included in `dev`).
-
-```
-python -m oas_experiments.figures results/pilot_sat12 --out figures/pilot_sat12
-python -m oas_experiments.figures results/pilot_sat12 --out figures/pilot_sat12 --only front
-```
-
-Writes, for every stream and protocol in the results:
-
-| file | content |
-| --- | --- |
-| `regret_<stream>_<protocol>.pdf` | rolling regret per method (mean, CI band), drift points dashed, transition intervals shaded |
-| `extra_runs_<stream>_<protocol>.pdf` | rolling extra-run rate, same layout |
-| `raster_<stream>_<protocol>.pdf` | detector signals per method and seed against the true drift (only if a method has a detector) |
-| `front.pdf` | closed gap against solver CPU, one panel per stream and protocol, one line per method family (its sweep), ci95 error bars |
-| `front_overhead.pdf` | the same with selector and detector time added to x |
-| `table_main_<protocol>.tex` | closed gap, solver CPU, extra-run rate, recovery, drift points not recovered from: mean ± ci95 per method and stream; the best closed gap, recovery and not-recovered count in bold (CPU and extra runs are costs, not bolded) |
-| `table_detection_<protocol>.tex` | delay, missed drifts, false alarms (window and strict) of methods with a drift detector |
-
-`--only` takes the part before the stream name (`regret`, `extra_runs`,
-`raster`, `front`, `front_overhead`, `table_main`, `table_detection`).
-Tables are `tabular` environments (booktabs); `\input` them inside a `table`
-with your own caption. Figures are 6.3 in wide (the thesis text width);
-change it with `--width 4.5`, or `width=` when calling the functions in
-`oas_experiments.analysis.plots` directly (call `style.apply()` first for the
-thesis fonts). Colours are fixed per method family, assigned by sorted family
-name, so they stay the same across the figures of one experiment.
+| `metrics.add_step_metrics`, `rolling` | per step: regret, VBS hit, extra runs, overhead; rolling means |
+| `metrics.drift_metrics` | per drift point: level before, trough, recovery, peak regret, extra-run rates |
+| `metrics.segment_metrics` | per segment between drift points: closed gap, VBS hit rate |
+| `metrics.run_table` | per run: config, totals, detection and drift metrics, `param.*` |
+| `metrics.aggregate`, `aggregate_curves` | over stream and selector seeds: mean, std, 95% t-interval |
+| `stats.mean_ranks`, `friedman`, `wilcoxon_vs_reference` | method comparison over (stream, protocol) cells; filter to methods that every cell has first |
 
 ## Report
 
 A full LaTeX report of one experiment, compiled to PDF if `latexmk` is
-installed:
+installed. Needs matplotlib: `pip install -e ".[analysis]"` (included in `dev`).
 
 ```
 python -m oas_experiments.report results/test_sat12 --out reports/test_sat12
@@ -444,8 +351,8 @@ A section is a function `(ctx, out) -> str` that returns LaTeX and saves its
 figures with `out.figure(fig, name, caption)`. To change the report for
 another scenario, pass other section names to `report.write_report`, or add a
 function to `report.SECTIONS`. All frames come from `report.load(dir)`
-(`Context`: runs, steps, the D2 frames, run table, aggregates per method,
-segment and drift point, cumulative-regret curves).
+(`Context`: runs, steps, run table, aggregates per method, segment and drift
+point, curves over time).
 
 Segments are the stretches between drift points (`metrics.segments`,
 `metrics.segment_metrics`). They are named from the `schedule` of a `grouped`

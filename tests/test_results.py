@@ -11,8 +11,6 @@ from conftest import FIXTURE_RESULTS
 from oas_experiments.results import (
     ResultError,
     SchemaVersionError,
-    collect_runs,
-    collect_steps,
     flatten_params,
     load_experiment,
 )
@@ -26,6 +24,10 @@ def experiment_copy(tmp_path):
     return shutil.copytree(EXPERIMENT, tmp_path / "fixture_exp")
 
 
+def _runs(experiment_dir):
+    return load_experiment(experiment_dir).runs
+
+
 def _edit_meta(run_dir, edit):
     meta = json.loads((run_dir / "meta.json").read_text())
     edit(meta)
@@ -33,7 +35,7 @@ def _edit_meta(run_dir, edit):
 
 
 def test_runs_frame_has_one_row_per_run_with_config_columns():
-    runs = collect_runs(EXPERIMENT)
+    runs = _runs(EXPERIMENT)
     assert len(runs) == 10
     assert runs["run_id"].is_unique
     assert set(runs["experiment"]) == {"fixture_exp"}
@@ -62,13 +64,14 @@ def test_runs_frame_has_one_row_per_run_with_config_columns():
 
 
 def test_runs_frame_has_drift_lists():
-    runs = collect_runs(EXPERIMENT).set_index("run_id")
+    runs = _runs(EXPERIMENT).set_index("run_id")
     row = runs.loc[RUN]
     assert row["drift_points"] == [25] and row["transition_intervals"] == []
     assert row["drift_steps"] == [29] and row["retrain_steps"] == [29]
-    assert not row["maximize"]
+    assert not row["maximize"] and row["uses_detector"]
     warm = runs.loc["sudden-s0__warm10__ds-ts__seed0"]
     assert warm["drift_points"] == [15] and warm["drift_steps"] == []
+    assert not warm["uses_detector"]
 
 
 def test_runs_frame_metrics_match_the_steps():
@@ -92,7 +95,7 @@ def test_runs_frame_metrics_match_the_steps():
 
 
 def test_runs_frame_has_flattened_method_params():
-    runs = collect_runs(EXPERIMENT).set_index("run_id")
+    runs = _runs(EXPERIMENT).set_index("run_id")
     rook = runs.loc[RUN]
     assert rook["param.n_additional"] == 1
     assert rook["param.detector.class"].endswith("PCAReconstructionDetector")
@@ -128,48 +131,43 @@ def test_steps_frame_is_long_and_joins_on_run_id():
     }
 
 
-def test_collect_steps_column_subset():
-    steps = collect_steps(EXPERIMENT, columns=["step", "user_cost"])
-    assert list(steps.columns) == ["run_id", "step", "user_cost"]
-
-
 def test_unknown_schema_version_is_rejected(experiment_copy):
     _edit_meta(experiment_copy / RUN, lambda meta: meta.update(schema_version=0))
     with pytest.raises(SchemaVersionError, match="schema_version 0"):
-        collect_runs(experiment_copy)
+        _runs(experiment_copy)
 
 
 def test_newer_schema_version_is_rejected(experiment_copy):
     _edit_meta(experiment_copy / RUN, lambda meta: meta.update(schema_version=2))
     with pytest.raises(Exception, match="schema_version"):
-        collect_runs(experiment_copy)
+        _runs(experiment_copy)
 
 
 def test_result_without_runner_metadata_is_rejected(experiment_copy):
     _edit_meta(experiment_copy / RUN, lambda meta: meta.update(extra={}))
     with pytest.raises(ResultError, match="meta.extra.run"):
-        collect_runs(experiment_copy)
+        _runs(experiment_copy)
 
 
 def test_renamed_run_directory_is_rejected(experiment_copy):
     (experiment_copy / RUN).rename(experiment_copy / "renamed")
     with pytest.raises(ResultError, match="does not match"):
-        collect_runs(experiment_copy)
+        _runs(experiment_copy)
 
 
 def test_incomplete_and_temporary_directories(experiment_copy):
     (experiment_copy / f"{RUN}.tmp-123").mkdir()
-    assert len(collect_runs(experiment_copy)) == 10  # temporary: ignored silently
+    assert len(_runs(experiment_copy)) == 10  # temporary: ignored silently
     (experiment_copy / RUN / "steps.parquet").unlink()
     with pytest.warns(UserWarning, match="1 incomplete"):
-        assert len(collect_runs(experiment_copy)) == 9
+        assert len(_runs(experiment_copy)) == 9
 
 
 def test_empty_or_missing_experiment(tmp_path):
     with pytest.raises(ResultError, match="no results"):
-        collect_runs(tmp_path)
+        _runs(tmp_path)
     with pytest.raises(ResultError, match="not a directory"):
-        collect_runs(tmp_path / "nope")
+        _runs(tmp_path / "nope")
 
 
 def test_score_from_drops_the_unscored_steps(experiment_copy):

@@ -1,19 +1,20 @@
-"""Thesis tables (LaTeX, booktabs) from the D2 aggregate over seeds.
+"""LaTeX tables (booktabs) of the aggregate over seeds.
 
-Each table function returns ``(frame, latex)``: the numbers as a DataFrame
-(index: method; columns: stream, metric, ``mean``/``ci95``) and a
-``tabular`` environment to ``\\input`` inside a ``table``. Cells read
-"mean ± ci95" in the column's format; the best mean per quality column is
-bold (costs such as CPU and extra runs are traded against quality, so they
-have no "best").
+Each table function returns a ``tabular`` environment to ``\\input`` inside a
+``table``. Cells read "mean ± ci95" in the column's format; the best mean per
+quality column is bold (costs such as CPU and extra runs are traded against
+quality, so they have no "best").
 """
 
 from __future__ import annotations
 
-import numpy as np
+from collections.abc import Sequence
+
 import pandas as pd
 
 from oas_experiments.analysis.style import method_order
+
+Metrics = dict[str, tuple[str, bool | None, str]]
 
 # metric -> (column header, whether higher is better (None = no bold), format);
 # the formats are those of :func:`number`.
@@ -61,9 +62,7 @@ def number(value: float, fmt: str) -> str:
     return f"{value:.{int(fmt[1:])}f}"
 
 
-def main_table(
-    agg: pd.DataFrame, protocol: str, maximize: bool = False
-) -> tuple[pd.DataFrame, str]:
+def main_table(agg: pd.DataFrame, protocol: str, maximize: bool = False) -> str:
     """Closed gap, VBS hit rate, mean cost, share of solved instances, solver
     CPU and extra-run rate, per method and stream.
 
@@ -77,15 +76,13 @@ def main_table(
     maximize
         Quality data: mean fitness instead of mean cost, no solved or CPU columns.
     """
-    return _table(agg[agg["protocol"] == protocol], _for(MAIN_METRICS, maximize))
+    return _metric_table(agg[agg["protocol"] == protocol], _for(MAIN_METRICS, maximize))
 
 
-def cost_table(
-    agg: pd.DataFrame, protocol: str, maximize: bool = False
-) -> tuple[pd.DataFrame, str]:
+def cost_table(agg: pd.DataFrame, protocol: str, maximize: bool = False) -> str:
     """:data:`COST_METRICS` per method and stream; parameters as in
     :func:`main_table`. ``agg`` must aggregate these metrics."""
-    return _table(agg[agg["protocol"] == protocol], _for(COST_METRICS, maximize))
+    return _metric_table(agg[agg["protocol"] == protocol], _for(COST_METRICS, maximize))
 
 
 def _for(metrics: Metrics, maximize: bool) -> Metrics:
@@ -103,7 +100,7 @@ def pivot_table(
     headers: dict | None = None,
     higher: bool | None = None,
     fmt: str = "f2",
-) -> tuple[pd.DataFrame, str]:
+) -> str:
     """One metric per method (rows) and value of ``column`` (columns).
 
     Parameters
@@ -123,124 +120,83 @@ def pivot_table(
         Number format, see :func:`number`.
     """
     keys = sorted(agg[column].unique())
-    methods = method_order(agg)
-    rows = agg.set_index(["method", column])
-    frame = pd.DataFrame(
-        {
-            (key, stat): rows[f"{metric}_{stat}"].xs(key, level=column)
-            for key in keys
-            for stat in ("mean", "ci95")
-        },
-        index=pd.Index(methods, name="method"),
-    )
     headers = headers or {}
-    lines = [
-        rf"\begin{{tabular}}{{l{'r' * len(keys)}}}",
-        r"\toprule",
-        " & ".join(["Method"] + [headers.get(k, escape(str(k))) for k in keys])
-        + r" \\",
-        r"\midrule",
-    ]
-    best = {}
-    if higher is not None:
-        best = {
-            k: frame[(k, "mean")].max() if higher else frame[(k, "mean")].min()
-            for k in keys
-        }
-    for method, row in frame.iterrows():
-        cells = [escape(method)] + [
-            _cell(
-                row[(k, "mean")],
-                row[(k, "ci95")],
-                fmt,
-                bold=row[(k, "mean")] == best.get(k),
-            )
-            for k in keys
-        ]
-        lines.append(" & ".join(cells) + r" \\")
-    lines += [r"\bottomrule", r"\end{tabular}"]
-    return frame, "\n".join(lines) + "\n"
-
-
-def detection_table(agg: pd.DataFrame, protocol: str) -> tuple[pd.DataFrame, str]:
-    """Detection delay, missed drifts and false alarms of detector methods.
-
-    Only methods with ``uses_detector``. Parameters as in :func:`main_table`.
-    """
-    data = agg[(agg["protocol"] == protocol) & agg["uses_detector"]]
-    return _table(data, DETECTION_METRICS)
-
-
-Metrics = dict[str, tuple[str, bool | None, str]]
-
-
-def _table(data: pd.DataFrame, metrics: Metrics) -> tuple[pd.DataFrame, str]:
-    methods = method_order(data)
-    streams = sorted(data["stream"].unique())
-    rows = data.set_index(["method", "stream"])
-    columns = {}
-    for stream in streams:
-        for metric in metrics:
-            for stat in ("mean", "ci95"):
-                name = f"{metric}_{stat}"
-                values = rows[name] if name in rows else pd.Series(np.nan, rows.index)
-                columns[(stream, metric, stat)] = values.xs(stream, level="stream")
-    frame = pd.DataFrame(
-        columns,
-        index=pd.Index(methods, name="method"),
-        columns=pd.MultiIndex.from_product(
-            [streams, list(metrics), ["mean", "ci95"]],
-            names=["stream", "metric", "stat"],
-        ),
+    return _method_table(
+        method_order(agg),
+        [headers.get(k, escape(k)) for k in keys],
+        [(agg[agg[column] == k], metric, higher, fmt) for k in keys],
     )
-    return frame, _latex(frame, streams, metrics)
 
 
-def _latex(frame: pd.DataFrame, streams: list[str], metrics: Metrics) -> str:
-    """Stream names head groups of columns; with one stream they are left out."""
-    k = len(metrics)
-    best = {}
-    for stream in streams:
-        for metric, (_, higher, _) in metrics.items():
-            means = frame[(stream, metric, "mean")]
-            if higher is not None:
-                best[(stream, metric)] = means.max() if higher else means.min()
+def detection_table(agg: pd.DataFrame, protocol: str) -> str:
+    """Detection delay, missed drifts and false alarms of the methods with a
+    drift detector (``uses_detector``); empty if there are none."""
+    data = agg[(agg["protocol"] == protocol) & agg["uses_detector"]]
+    return "" if data.empty else _metric_table(data, DETECTION_METRICS)
 
-    lines = [rf"\begin{{tabular}}{{l{'r' * k * len(streams)}}}", r"\toprule"]
-    if len(streams) > 1:
-        lines += [
-            " & ".join(
-                [""] + [rf"\multicolumn{{{k}}}{{c}}{{{_escape(s)}}}" for s in streams]
-            )
-            + r" \\",
-            " ".join(
-                rf"\cmidrule(lr){{{2 + i * k}-{1 + (i + 1) * k}}}"
-                for i in range(len(streams))
-            ),
-        ]
-    lines += [
-        " & ".join(
-            ["Method"] + [label for _ in streams for label, *_ in metrics.values()]
-        )
-        + r" \\",
-        r"\midrule",
+
+def _metric_table(data: pd.DataFrame, metrics: Metrics) -> str:
+    """``metrics`` per method, in one group of columns per stream; with one
+    stream its name is left out."""
+    streams, k = sorted(data["stream"].unique()), len(metrics)
+    groups = [
+        _row([""] + [rf"\multicolumn{{{k}}}{{c}}{{{escape(s)}}}" for s in streams]),
+        " ".join(
+            rf"\cmidrule(lr){{{2 + i * k}-{1 + (i + 1) * k}}}"
+            for i in range(len(streams))
+        ),
     ]
-    for method, row in frame.iterrows():
-        cells = [_escape(method)]
-        for stream in streams:
-            for metric, (_, _, fmt) in metrics.items():
-                mean = row[(stream, metric, "mean")]
-                cells.append(
-                    _cell(
-                        mean,
-                        row[(stream, metric, "ci95")],
-                        fmt,
-                        bold=mean == best.get((stream, metric)),
-                    )
-                )
-        lines.append(" & ".join(cells) + r" \\")
-    lines += [r"\bottomrule", r"\end{tabular}"]
+    return _method_table(
+        method_order(data),
+        [label for _ in streams for label, *_ in metrics.values()],
+        [
+            (data[data["stream"] == stream], metric, higher, fmt)
+            for stream in streams
+            for metric, (_, higher, fmt) in metrics.items()
+        ],
+        groups if len(streams) > 1 else [],
+    )
+
+
+def _method_table(
+    methods: list[str],
+    header: list[str],
+    columns: list[tuple[pd.DataFrame, str, bool | None, str]],
+    above: Sequence[str] = (),
+) -> str:
+    """One row per method; a column is ``(rows, metric, higher, format)``."""
+    cells = [_column(methods, *column) for column in columns]
+    rows = [[escape(m), *row] for m, *row in zip(methods, *cells, strict=True)]
+    return tabular(["Method", *header], rows, "l" + "r" * len(columns), above)
+
+
+def _column(
+    methods: list[str], rows: pd.DataFrame, metric: str, higher: bool | None, fmt: str
+) -> list[str]:
+    """The cells of one metric; ``--`` for methods or metrics not in ``rows``."""
+    names = [f"{metric}_mean", f"{metric}_ci95"]
+    values = rows.set_index("method").reindex(index=methods, columns=names)
+    mean = values[names[0]]
+    best = None if higher is None else mean.max() if higher else mean.min()
+    return [_cell(m, ci, fmt, bold=m == best) for m, ci in values.to_numpy()]
+
+
+def tabular(
+    header: Sequence[str],
+    rows: Sequence[Sequence[str]],
+    spec: str,
+    above: Sequence[str] = (),
+    sep: str = "\n",
+) -> str:
+    """A booktabs ``tabular`` of LaTeX cells, with the lines ``above`` the header
+    and ``sep`` between rows."""
+    lines = [rf"\begin{{tabular}}{{{spec}}}", r"\toprule", *above, _row(header)]
+    lines += [r"\midrule", sep.join(map(_row, rows)), r"\bottomrule", r"\end{tabular}"]
     return "\n".join(lines) + "\n"
+
+
+def _row(cells: Sequence[str]) -> str:
+    return " & ".join(cells) + r" \\"
 
 
 def _cell(mean: float, ci: float, fmt: str, bold: bool) -> str:
@@ -267,11 +223,6 @@ _SPECIAL = {
 }
 
 
-def escape(text: str) -> str:
+def escape(text: object) -> str:
     """Any text as LaTeX (special characters escaped)."""
     return "".join(_SPECIAL.get(c, c) for c in str(text))
-
-
-def _escape(name: str) -> str:
-    # Config names are letters, digits and single '.', '_' or '-'.
-    return name.replace("_", r"\_")

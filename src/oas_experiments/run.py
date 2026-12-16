@@ -105,9 +105,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     repo = provenance.repo_state()
     if args.final:
+        from asf.online.evaluation import asf_provenance  # slow import
+
         try:
             provenance.check_final(
-                repo, provenance.asf_state(), provenance.pinned_asf_commit()
+                repo, asf_provenance(), provenance.pinned_asf_commit()
             )
         except provenance.FinalRunError as exc:
             print(f"error: {exc}", file=sys.stderr)
@@ -115,7 +117,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     out = io.run_dir(io.results_root(args.results_dir), config.name, run.run_id)
     if io.is_complete(out) and not args.overwrite:
-        stored = io.result_meta(io.load_result(out)).get("extra", {}).get("run")
+        stored = io.load_result(out).meta.get("extra", {}).get("run")
         if canonical_json(stored) == canonical_json(run.to_dict()):
             print(f"skip {run.run_id}: result exists at {out}")
             return EXIT_OK

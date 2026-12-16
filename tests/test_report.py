@@ -59,7 +59,7 @@ def test_restrict_keeps_only_one_protocol(ctx):
     cold = report.restrict(ctx, "cold")
     assert set(cold.runs["protocol"]) == {"cold"}
     assert set(cold.steps["run_id"]) == set(cold.runs["run_id"])
-    assert set(cold.frames.regret["protocol"]) == {"cold"}
+    assert set(cold.regret["protocol"]) == {"cold"}
     assert "static" not in set(cold.agg["method"])  # static is warm only
 
 
@@ -137,7 +137,6 @@ def test_segment_metrics_closed_gap():
     # segment 0: user 2, sbs 3, vbs 1 -> 0.5; segment 1: user 10, sbs 8, vbs 2
     assert seg.at[0, "closed_gap"] == pytest.approx(0.5)
     assert seg.at[1, "closed_gap"] == pytest.approx(-2 / 6)
-    assert seg.at[0, "extra_run_rate"] == 0.5 and seg.at[1, "mean_runs"] == 1.0
     # step 0 is the only one with the VBS result
     assert list(seg["vbs_hit_rate"]) == [0.5, 0.0]
 
@@ -165,11 +164,6 @@ def test_solved_rate():
     assert rate["a"] == 0.5 and np.isnan(rate["b"])
 
 
-def test_total_runs_counts_extra_runs(ctx):
-    rook = ctx.table[ctx.table["method"] == "rook"]
-    assert (rook["total_runs"] == 2 * rook["n_evaluated"]).all()
-
-
 def test_pivot_table_bolds_best():
     agg = pd.DataFrame(
         {
@@ -180,10 +174,9 @@ def test_pivot_table_bolds_best():
             "closed_gap_ci95": [np.nan, 0.05, np.nan, np.nan],
         }
     )
-    frame, latex = tables.pivot_table(
+    latex = tables.pivot_table(
         agg, "segment", "closed_gap", headers={0: "X"}, higher=True
     )
-    assert frame.loc["b", (0, "mean")] == 0.4
     assert r"\textbf{0.40 $\pm$ 0.05}" in latex and r"\textbf{0.30}" in latex
     assert "Method & X & 1" in latex
 

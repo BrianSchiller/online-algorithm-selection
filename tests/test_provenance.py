@@ -46,15 +46,11 @@ def test_git_state_clean_and_dirty(checkout):
 
     (checkout / "notes.txt").write_text("untracked")
     assert git_state(checkout / "pkg", "pkg/__init__.py")["dirty"] is True
-    # untracked files outside the scope do not count when a scope is given
-    assert git_state(checkout / "pkg", "pkg/__init__.py", "pkg")["dirty"] is False
-    (checkout / "pkg" / "new.py").write_text("")
-    assert git_state(checkout / "pkg", "pkg/__init__.py", "pkg")["dirty"] is True
 
 
 def test_git_state_tracked_change(checkout):
     (checkout / "pkg" / "__init__.py").write_text("x = 1\n")
-    assert git_state(checkout / "pkg", "pkg/__init__.py", "pkg")["dirty"] is True
+    assert git_state(checkout / "pkg", "pkg/__init__.py")["dirty"] is True
 
 
 def test_git_state_ignores_an_enclosing_repository(checkout):
@@ -98,13 +94,10 @@ def test_check_final_lists_every_problem():
     assert "ASF checkout" in str(excinfo.value)
 
 
-def test_states_of_the_real_checkouts():
+def test_state_of_the_real_checkout():
     repo = provenance.repo_state()
     assert repo["commit_source"] == "git"
     assert len(repo["commit"]) == 40
-    asf = provenance.asf_state()
-    assert asf["commit_source"] in {"git", "direct_url"}
-    assert len(asf["commit"]) == 40
 
 
 def test_pinned_asf_commit_is_read_from_pyproject():

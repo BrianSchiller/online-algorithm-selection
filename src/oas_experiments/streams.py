@@ -23,25 +23,10 @@ StreamBuilder = Callable[
     [dict[str, Any], int, "dict[str, Any] | None"], "InstanceStream"
 ]
 
-STREAM_KINDS: dict[str, StreamBuilder] = {}
-
 #: Kinds whose performance is a quality to maximise (selectors need maximize).
 MAXIMIZE_KINDS = frozenset({"bin_packing"})
 
 
-def stream_kind(name: str) -> Callable[[StreamBuilder], StreamBuilder]:
-    """Register a stream builder under ``kind: <name>``."""
-
-    def register(builder: StreamBuilder) -> StreamBuilder:
-        if name in STREAM_KINDS:
-            raise ValueError(f"Stream kind {name!r} is already registered.")
-        STREAM_KINDS[name] = builder
-        return builder
-
-    return register
-
-
-@stream_kind("aslib")
 def _aslib(
     params: dict[str, Any], seed: int, drift: dict[str, Any] | None
 ) -> InstanceStream:
@@ -71,7 +56,6 @@ def _aslib(
     )
 
 
-@stream_kind("bin_packing")
 def _bin_packing(
     params: dict[str, Any], seed: int, drift: dict[str, Any] | None
 ) -> InstanceStream:
@@ -207,6 +191,9 @@ def _key(spec: Any, features: Any, performance: Any) -> Any:
         "key must be {feature: <column or expression>} or "
         f"{{runtime: [algorithms] | all, agg: max|min|mean}}, got {spec!r}."
     )
+
+
+STREAM_KINDS: dict[str, StreamBuilder] = {"aslib": _aslib, "bin_packing": _bin_packing}
 
 
 def build_stream(run: RunSpec) -> InstanceStream:

@@ -1,9 +1,9 @@
-"""Thesis figures from the D2 frames (run table, aggregate, curves).
+"""Report figures from the analysis frames (runs, steps, aggregates, curves).
 
-Every function takes DataFrames and an optional ``ax``, returns
-``(figure, axes)`` and never reads or writes files. Colours are assigned over
-all families in the frame passed in, so pass the frames of the whole
-experiment, not a filtered subset, to keep colours equal across figures.
+Every function takes DataFrames, returns ``(figure, axes)`` and never reads or
+writes files. Colours are assigned over all families in the frame passed in, so
+pass the frames of the whole experiment, not a filtered subset, to keep colours
+equal across figures.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from matplotlib.axes import Axes
 from matplotlib.colors import BoundaryNorm
 from matplotlib.figure import Figure
 
+from oas_experiments.analysis.metrics import WINDOW, segments, step_segments
 from oas_experiments.analysis.style import (
     LINESTYLES,
     WIDTH,
@@ -27,13 +28,11 @@ from oas_experiments.analysis.style import (
 )
 
 
-def _axes(ax: Axes | None, width: float, aspect: float = 0.5) -> tuple[Figure, Axes]:
-    if ax is None:
-        fig, ax = plt.subplots(figsize=(width, width * aspect))
-    return ax.figure, ax
+def _axes(width: float, aspect: float = 0.5) -> tuple[Figure, Axes]:
+    return plt.subplots(figsize=(width, width * aspect))
 
 
-def _select(frame: pd.DataFrame, stream: str, protocol: str) -> pd.DataFrame:
+def select(frame: pd.DataFrame, stream: str, protocol: str) -> pd.DataFrame:
     return frame[(frame["stream"] == stream) & (frame["protocol"] == protocol)]
 
 
@@ -57,24 +56,35 @@ def _legend(ax: Axes) -> None:
         ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1))
 
 
-def _curves(
+def method_curves(
     curves: pd.DataFrame,
     runs: pd.DataFrame,
     stream: str,
     protocol: str,
     ylabel: str,
-    methods: list[str] | None,
-    ax: Axes | None,
-    width: float,
-    bounds: tuple[float | None, float | None] = (None, None),
+    *,
+    bounds: tuple[float | None, float | None] = (0, None),
+    methods: list[str] | None = None,
+    width: float = WIDTH,
 ) -> tuple[Figure, Axes]:
-    """Mean line and CI band per method; the band is clipped to ``bounds``
-    (the range the value can take, e.g. regret >= 0)."""
-    fig, ax = _axes(ax, width)
-    data = _select(curves, stream, protocol)
+    """Mean line and CI band per method over the steps of one stream and protocol.
+
+    Parameters
+    ----------
+    curves
+        Output of ``metrics.aggregate_curves``.
+    runs
+        Run table; gives drift points, transition intervals and the families.
+    bounds
+        The range the value can take (e.g. regret >= 0); the band is clipped to it.
+    methods
+        Draw only these methods (default: all).
+    """
+    fig, ax = _axes(width)
+    data = select(curves, stream, protocol)
     if methods is not None:
         data = data[data["method"].isin(methods)]
-    _drift_background(ax, _select(runs, stream, protocol))
+    _drift_background(ax, select(runs, stream, protocol))
     styles = family_styles(runs["method_family"])
     families = sorted(data["method_family"].unique(), key=family_rank)
     for family in families:
@@ -102,63 +112,11 @@ def _curves(
     return fig, ax
 
 
-def regret_curves(
-    curves: pd.DataFrame,
-    runs: pd.DataFrame,
-    stream: str,
-    protocol: str,
-    *,
-    methods: list[str] | None = None,
-    ax: Axes | None = None,
-    width: float = WIDTH,
-) -> tuple[Figure, Axes]:
-    """Rolling regret over time, one line with a CI band per method.
-
-    Parameters
-    ----------
-    curves
-        Aggregated regret curves: stream, protocol, method, method_family,
-        step, mean, lo, hi.
-    runs
-        Run table; gives drift points, transition intervals and the families.
-    stream, protocol
-        The panel to draw.
-    methods
-        Draw only these methods (default: all).
-    ax
-        Axes to draw into; a new figure if omitted.
-    width
-        Figure width in inches if a new figure is created.
-    """
-    return _curves(
-        curves, runs, stream, protocol, "Rolling regret", methods, ax, width, (0, None)
-    )
-
-
-def extra_run_rate(
-    curves: pd.DataFrame,
-    runs: pd.DataFrame,
-    stream: str,
-    protocol: str,
-    *,
-    methods: list[str] | None = None,
-    ax: Axes | None = None,
-    width: float = WIDTH,
-) -> tuple[Figure, Axes]:
-    """Extra-run rate over time; same layout and parameters as
-    :func:`regret_curves`, with the extra-run-rate curves as ``curves``."""
-    return _curves(
-        curves, runs, stream, protocol, "Extra-run rate", methods, ax, width, (0, 1)
-    )
-
-
 def cost_quality_front(
     agg: pd.DataFrame,
     stream: str,
     protocol: str,
     *,
-    overhead: bool = False,
-    hours: bool = False,
     by_runs: bool = False,
     ax: Axes | None = None,
     width: float = WIDTH,
@@ -173,35 +131,22 @@ def cost_quality_front(
     Parameters
     ----------
     agg
-        Aggregate over seeds with ``solver_cpu_*``, ``closed_gap_*`` and, for
-        ``overhead``, ``overhead_seconds_*`` columns.
-    stream, protocol
-        The panel to draw.
-    overhead
-        Add selector and detector time (``overhead_seconds``) to x.
-    hours
-        CPU time in hours instead of seconds.
+        Aggregate over seeds with ``closed_gap_*`` and ``solver_cpu_*`` columns.
     by_runs
         Solver runs per instance (``mean_runs_per_instance``) instead of CPU
-        time on x, for quality data without runtimes; ignores ``overhead``.
+        time on x, for quality data without runtimes.
     ax
         Axes to draw into; a new figure if omitted.
-    width
-        Figure width in inches if a new figure is created.
     """
-    fig, ax = _axes(ax, width, aspect=0.6)
-    data = _select(agg, stream, protocol)
-    cost = "mean_runs_per_instance" if by_runs else "solver_cpu"
-    x, xerr = data[f"{cost}_mean"], data[f"{cost}_ci95"]
-    if by_runs:
-        overhead = hours = False
-    if overhead:
-        x = x + data["overhead_seconds_mean"]
-        # shortcut: treats CPU and overhead as independent; fine for error bars.
-        xerr = np.hypot(xerr, data["overhead_seconds_ci95"])
-    if hours:
-        x, xerr = x / 3600, xerr / 3600
-    data = data.assign(x=x, xerr=xerr.fillna(0), yerr=data["closed_gap_ci95"].fillna(0))
+    if ax is None:
+        _, ax = _axes(width, aspect=0.6)
+    data = select(agg, stream, protocol)
+    cost, scale = ("mean_runs_per_instance", 1) if by_runs else ("solver_cpu", 3600)
+    data = data.assign(
+        x=data[f"{cost}_mean"] / scale,
+        xerr=(data[f"{cost}_ci95"] / scale).fillna(0),
+        yerr=data["closed_gap_ci95"].fillna(0),
+    )
     missing = data["x"].isna()
     if missing.any():
         warnings.warn(
@@ -230,52 +175,37 @@ def cost_quality_front(
         )
     if data.empty:
         ax.text(0.5, 0.5, "no CPU data", transform=ax.transAxes, ha="center")
-    unit = "h" if hours else "s"
-    xlabel = f"Total CPU ({unit})" if overhead else f"Solver CPU ({unit})"
-    xlabel = "Solver runs per instance" if by_runs else xlabel
-    # the user gets the first finished run: closed gap of the wall-clock time
-    ylabel = "Closed gap" if by_runs else "Closed gap (wall-clock time)"
-    ax.set(xlabel=xlabel, ylabel=ylabel, title=f"{stream}, {protocol}")
+    ax.set(
+        xlabel="Solver runs per instance" if by_runs else "Solver CPU (h)",
+        # the user gets the first finished run: closed gap of the wall-clock time
+        ylabel="Closed gap" if by_runs else "Closed gap (wall-clock time)",
+        title=f"{stream}, {protocol}",
+    )
     _legend(ax)
-    return fig, ax
+    return ax.figure, ax
 
 
 def front_grid(
-    agg: pd.DataFrame,
-    *,
-    overhead: bool = False,
-    hours: bool = False,
-    by_runs: bool = False,
-    width: float = WIDTH,
-    aspect: float = 0.45,
+    agg: pd.DataFrame, *, by_runs: bool = False, width: float = WIDTH
 ) -> tuple[Figure, np.ndarray]:
     """:func:`cost_quality_front` for every stream (columns) and protocol
-    (rows), with one shared legend. Returns the figure and the axes grid;
-    ``aspect`` is the height of one row of panels over the width."""
+    (rows), with one shared legend. Returns the figure and the axes grid."""
     streams = sorted(agg["stream"].unique())
     protocols = sorted(agg["protocol"].unique())
     fig, axes = plt.subplots(
         len(protocols),
         len(streams),
-        figsize=(width, aspect * width * len(protocols)),
+        figsize=(width, 0.38 * width * len(protocols)),
         sharey=True,
         squeeze=False,
     )
     handles = {}
     for row, protocol in zip(axes, protocols, strict=True):
         for ax, stream in zip(row, streams, strict=True):
-            if _select(agg, stream, protocol).empty:
+            if select(agg, stream, protocol).empty:
                 ax.set_visible(False)
                 continue
-            cost_quality_front(
-                agg,
-                stream,
-                protocol,
-                overhead=overhead,
-                hours=hours,
-                by_runs=by_runs,
-                ax=ax,
-            )
+            cost_quality_front(agg, stream, protocol, by_runs=by_runs, ax=ax)
             if ax.get_legend():
                 ax.get_legend().remove()
             artists, labels = ax.get_legend_handles_labels()
@@ -289,65 +219,6 @@ def front_grid(
     return fig, axes
 
 
-def detection_raster(
-    runs: pd.DataFrame,
-    stream: str,
-    protocol: str,
-    *,
-    ax: Axes | None = None,
-    width: float = WIDTH,
-) -> tuple[Figure, Axes]:
-    """Detector signals per method and seed against the true drift.
-
-    One row per run of a method with a drift detector (``uses_detector``),
-    also if it never fired; marks at its ``drift_steps``, drawn over the
-    drift points and transition intervals.
-
-    Parameters
-    ----------
-    runs
-        Run table with drift_steps, drift_points, transition_intervals,
-        uses_detector, method, method_family, seed.
-    stream, protocol
-        The panel to draw.
-    ax
-        Axes to draw into; a new figure if omitted.
-    width
-        Figure width in inches if a new figure is created.
-    """
-    selected = _select(runs, stream, protocol)
-    data = selected[selected["uses_detector"]]
-    data = data.assign(rank=data["method_family"].map(family_rank)).sort_values(
-        ["rank", "method", "seed"]
-    )
-    fig, ax = _axes(ax, width, aspect=0.12 + 0.04 * len(data))
-    _drift_background(ax, selected)
-    styles = family_styles(runs["method_family"])
-    rows = range(len(data))
-    if len(data):
-        ax.eventplot(
-            [list(steps) for steps in data["drift_steps"]],
-            lineoffsets=list(rows),
-            linelengths=0.7,
-            linewidths=1.0,
-            colors=[styles[f]["color"] for f in data["method_family"]],
-        )
-    ax.set_yticks(
-        list(rows),
-        [f"{m} s{s}" for m, s in zip(data["method"], data["seed"], strict=True)],
-    )
-    if len(data):
-        ax.set_ylim(len(data) - 0.5, -0.5)
-    # the whole evaluated stream, not just up to the last signal
-    end = selected["n_evaluated"].max() if "n_evaluated" in selected else None
-    ax.set_xlim(0, None if pd.isna(end) else end)
-    ax.grid(False, axis="y")
-    ax.set(xlabel="Step", title=f"{stream}, {protocol}")
-    return fig, ax
-
-
-# --- report figures -------------------------------------------------------
-
 SEQUENTIAL = "Blues"  # one hue, light to dark: shares and counts
 # Colour bins of share heatmaps: most shares are small, so the bins are fine
 # below 0.1 and coarse above; everything above 0.5 gets the darkest colour.
@@ -355,37 +226,12 @@ SHARE_BINS = (0, 0.01, 0.02, 0.03, 0.05, 0.075, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 1
 SHARE_TICKS = (0, 0.05, 0.1, 0.2, 0.5, 1)  # labelled on the colour bar
 
 
-def cumulative_regret(
-    curves: pd.DataFrame,
-    runs: pd.DataFrame,
-    stream: str,
-    protocol: str,
-    *,
-    methods: list[str] | None = None,
-    ax: Axes | None = None,
-    width: float = WIDTH,
-) -> tuple[Figure, Axes]:
-    """Cumulative regret over time; same layout and parameters as
-    :func:`regret_curves`, with cumulative-regret curves as ``curves``."""
-    return _curves(
-        curves,
-        runs,
-        stream,
-        protocol,
-        "Cumulative regret",
-        methods,
-        ax,
-        width,
-        (0, None),
-    )
-
-
 def _stream_steps(
     steps: pd.DataFrame, runs: pd.DataFrame, stream: str, protocol: str
 ) -> pd.DataFrame:
     """Steps of one stream and protocol with ``method``, ``method_family`` and
     ``seed`` joined on."""
-    selected = _select(runs, stream, protocol)[
+    selected = select(runs, stream, protocol)[
         ["run_id", "method", "method_family", "seed"]
     ]
     return steps.merge(selected, on="run_id")
@@ -396,7 +242,7 @@ def first_run(
 ) -> tuple[pd.Series, pd.DataFrame]:
     """One run and its steps; for columns that do not depend on the selector
     (VBS, SBS), which all runs of a stream and protocol share."""
-    run = _select(runs, stream, protocol).sort_values("run_id").iloc[0]
+    run = select(runs, stream, protocol).sort_values("run_id").iloc[0]
     return run, steps[steps["run_id"] == run["run_id"]].sort_values("step")
 
 
@@ -424,14 +270,13 @@ def runs_per_instance(
     stream: str,
     protocol: str,
     *,
-    max_runs: int = 4,
-    ax: Axes | None = None,
     width: float = WIDTH,
 ) -> tuple[Figure, Axes]:
-    """Stacked bar per method: share of instances with 1, 2, ..., >= ``max_runs``
-    solver runs (see :func:`run_count_shares`)."""
-    shares = run_count_shares(steps, runs, stream, protocol, max_runs)
-    fig, ax = _axes(ax, width, aspect=0.12 + 0.05 * len(shares))
+    """Stacked bar per method: share of instances with 1, 2, ... solver runs
+    (see :func:`run_count_shares`; the last bar counts all above it too)."""
+    shares = run_count_shares(steps, runs, stream, protocol)
+    max_runs = shares.columns[-1]
+    fig, ax = _axes(width, aspect=0.12 + 0.05 * len(shares))
     colors = plt.get_cmap(SEQUENTIAL)(np.linspace(0.3, 0.9, max_runs))
     left = np.zeros(len(shares))
     for k, color in zip(shares.columns, colors, strict=True):
@@ -484,18 +329,14 @@ def _heatmap(ax: Axes, frame: pd.DataFrame, label: str) -> None:
     bar.minorticks_off()
 
 
-def _top_columns(
-    frame: pd.DataFrame, top: int, rank: pd.Series | None = None
-) -> pd.DataFrame:
+def _top_columns(frame: pd.DataFrame, top: int, rank: pd.Series) -> pd.DataFrame:
     """Keep the ``top`` columns with the largest share; sum the rest as other.
 
     The kept columns are ordered by ``rank`` (descending; e.g. how often an
     algorithm is the VBS, so heatmaps of one stream share the column order),
     columns without a rank after them by their largest share."""
     order = frame.max().sort_values(ascending=False).index
-    kept = list(order[:top])
-    if rank is not None:
-        kept.sort(key=lambda c: (-rank.get(c, -1.0), -frame[c].max()))
+    kept = sorted(order[:top], key=lambda c: (-rank.get(c, -1.0), -frame[c].max()))
     result = frame[kept]
     if len(order) > top:
         result = result.assign(other=frame[order[top:]].sum(axis=1))
@@ -508,13 +349,11 @@ def selection_heatmap(
     stream: str,
     protocol: str,
     *,
-    top: int = 12,
-    ax: Axes | None = None,
     width: float = WIDTH,
 ) -> tuple[Figure, Axes]:
     """Share of instances on which each algorithm was the primary choice, per
     method (seeds pooled), with the oracle-best algorithm (VBS) as first row.
-    The ``top`` algorithms with the largest share are shown, the rest as other.
+    The 12 algorithms with the largest share are shown, the rest as other.
     """
     data = _stream_steps(steps, runs, stream, protocol)
     chosen = pd.crosstab(data["method"], data["primary"], normalize="index")
@@ -522,8 +361,8 @@ def selection_heatmap(
     _, first = first_run(steps, runs, stream, protocol)
     vbs = first["vbs_algorithm"].value_counts(normalize=True).rename("VBS")
     frame = pd.concat([vbs.to_frame().T, chosen]).fillna(0.0)
-    frame = _top_columns(frame, top, rank=vbs)
-    fig, ax = _axes(ax, width, aspect=0.15 + 0.05 * len(frame))
+    frame = _top_columns(frame, 12, rank=vbs)
+    fig, ax = _axes(width, aspect=0.15 + 0.05 * len(frame))
     _heatmap(ax, frame, "Share of instances")
     ax.set(title=f"{stream}, {protocol}: primary choice", xlabel="Algorithm")
     return fig, ax
@@ -535,15 +374,13 @@ def oracle_costs(
     stream: str,
     protocol: str,
     *,
-    window: int = 50,
-    ax: Axes | None = None,
     width: float = WIDTH,
 ) -> tuple[Figure, Axes]:
     """Rolling mean cost of the VBS and the stream SBS (log scale; fitness on a
     linear scale for quality data), with the drift points and transition
     intervals of the stream."""
-    fig, ax = _axes(ax, width, aspect=0.35)
-    _drift_background(ax, _select(runs, stream, protocol))
+    fig, ax = _axes(width, aspect=0.35)
+    _drift_background(ax, select(runs, stream, protocol))
     run, first = first_run(steps, runs, stream, protocol)
     for column, label, color in (
         ("sbs_cost", "SBS", "0.45"),
@@ -551,7 +388,7 @@ def oracle_costs(
     ):
         ax.plot(
             first["step"],
-            first[column].rolling(window, min_periods=1).mean(),
+            first[column].rolling(WINDOW, min_periods=1).mean(),
             color=color,
             label=label,
         )
@@ -559,7 +396,7 @@ def oracle_costs(
         ax.set_yscale("log")
     ax.set(
         xlabel="Step",
-        ylabel=f"{'Fitness' if run['maximize'] else 'Cost'} (rolling mean, {window})",
+        ylabel=f"{'Fitness' if run['maximize'] else 'Cost'} (rolling mean, {WINDOW})",
         title=f"{stream}, {protocol}: oracle costs",
     )
     _legend(ax)
@@ -572,14 +409,10 @@ def segment_oracle_share(
     stream: str,
     protocol: str,
     *,
-    top: int = 10,
-    ax: Axes | None = None,
     width: float = WIDTH,
 ) -> tuple[Figure, Axes]:
     """Share of instances per segment on which each algorithm is the VBS: what
-    changes at each drift point. The ``top`` algorithms, the rest as other."""
-    from oas_experiments.analysis.metrics import segments, step_segments
-
+    changes at each drift point. The top 10 algorithms, the rest as other."""
     run, first = first_run(steps, runs, stream, protocol)
     run_frame = run.to_frame().T
     first = first.assign(segment=step_segments(first, run_frame))
@@ -590,8 +423,8 @@ def segment_oracle_share(
         for i in frame.index
     ]
     vbs = first["vbs_algorithm"].value_counts(normalize=True)
-    frame = _top_columns(frame, top, rank=vbs)
-    fig, ax = _axes(ax, width, aspect=0.15 + 0.05 * len(frame))
+    frame = _top_columns(frame, 10, rank=vbs)
+    fig, ax = _axes(width, aspect=0.15 + 0.05 * len(frame))
     _heatmap(ax, frame, "Share of instances")
     ax.set(
         title=f"{stream}, {protocol}: oracle-best algorithm per segment",
@@ -607,42 +440,28 @@ def small_multiples(
     protocol: str,
     ylabel: str,
     *,
-    methods: list[str] | None = None,
-    ncols: int = 2,
     width: float = WIDTH,
-    panel_aspect: float = 0.32,
 ) -> tuple[Figure, np.ndarray]:
-    """One panel per method: its curve (mean and CI band) in its colour, the
-    other methods in light grey behind it, drift points and transitions, and
-    the drift signals of detector methods as ticks along the bottom.
+    """One panel per method, two per row: its curve (mean and CI band) in its
+    colour, the other methods in light grey behind it, drift points and
+    transitions, and the drift signals of detector methods as ticks along the
+    bottom.
 
     Parameters
     ----------
     curves
-        Aggregated curves as in :func:`regret_curves`.
+        Output of ``metrics.aggregate_curves``.
     runs
         Run table; gives drift points, transitions, signals and the families.
-    stream, protocol
-        The stream and protocol to draw.
-    ylabel
-        Label of the y axis.
-    methods
-        Panels for these methods (default: all, in :func:`method_order`).
-    ncols
-        Panels per row.
-    width
-        Figure width in inches.
-    panel_aspect
-        Height of one row of panels over the figure width.
     """
-    data = _select(curves, stream, protocol)
-    selected = _select(runs, stream, protocol)
-    methods = methods or method_order(data)
+    data = select(curves, stream, protocol)
+    selected = select(runs, stream, protocol)
+    methods, ncols = method_order(data), 2
     nrows = -(-len(methods) // ncols)
     fig, axes = plt.subplots(
         nrows,
         ncols,
-        figsize=(width, panel_aspect * width * nrows),
+        figsize=(width, 0.32 * width * nrows),
         sharex=True,
         sharey=True,
         squeeze=False,

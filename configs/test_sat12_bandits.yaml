@@ -7,7 +7,7 @@
 # first 100 instances (no runtimes), so the linear bandits get usable contexts.
 #
 #   python -m oas_experiments.launch configs/test_sat12_bandits.yaml --jobs 8
-#   python -m oas_experiments.figures results/test_sat12_bandits --out figures/test_sat12_bandits
+#   python -m oas_experiments.report results/test_sat12_bandits --out reports/test_sat12_bandits
 name: test_sat12_bandits
 
 evaluation:

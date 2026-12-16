@@ -1,7 +1,7 @@
 """Shared figure style: thesis font sizes, a fixed colour per method family, a
 fixed marker per protocol type and the order in which methods are listed.
 
-Call :func:`apply` once before plotting (the figures CLI does).
+Call :func:`apply` once before plotting (the report does).
 """
 
 from __future__ import annotations

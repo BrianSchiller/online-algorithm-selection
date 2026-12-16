@@ -6,7 +6,7 @@
     steps = add_step_metrics(results.steps, results.runs)
     curves = aggregate_curves(rolling_curves(steps, "regret"), results.runs)
 
-Definitions and defaults are listed in the README, section "Metrics". Step
+The docstrings below define every metric; the constants are the defaults. Step
 and drift-point indices count from the first evaluated instance, so never
 compare curves across protocols or streams.
 """
@@ -47,6 +47,7 @@ CONFIG_COLUMNS = [
     "cutoff",
     "n_evaluated",
     "maximize",
+    "uses_detector",
 ]
 METRICS = [
     "closed_gap",
@@ -232,6 +233,8 @@ def drift_metrics(
     ``d = sbs_cost - vbs_cost`` (signs flipped when maximising; the SBS of the
     whole stream). The closed gap of a window ``[a, b)`` is
     ``G(a, b) = 1 - sum(r[a:b]) / sum(d[a:b])``, NaN if ``sum(d[a:b]) <= 0``.
+    Recovery works on ``G``, not on raw regret, so a harder segment where regret
+    and gap grow together does not count as degradation.
 
     For a drift point ``p`` with segment end ``end`` (the next drift point or
     the end of the stream) and ``start`` (``p``, or the end of the transition
@@ -339,41 +342,15 @@ def strict_false_alarms(
     return sum(d not in first for d in detected)
 
 
-def _detection(runs: pd.DataFrame, tolerance: int) -> pd.DataFrame:
-    from asf.online.evaluation.metrics import detection_metrics  # slow import
-
-    empty = {
-        "mean_delay": np.nan,
-        "n_missed": np.nan,
-        "n_false_alarms": np.nan,
-        "n_false_alarms_strict": np.nan,
-    }
-    rows = [
-        {
-            **detection_metrics(points, detected, tolerance),
-            "n_false_alarms_strict": float(
-                strict_false_alarms(points, detected, tolerance)
-            ),
-        }
-        if points
-        else empty
-        for points, detected in zip(
-            runs["drift_points"], runs["drift_steps"], strict=True
-        )
-    ]
-    return pd.DataFrame(rows, index=runs["run_id"])
-
-
 def run_table(
     runs: pd.DataFrame,
     steps: pd.DataFrame,
     window: int = WINDOW,
     tolerance: float = TOLERANCE,
-    detection_tolerance: int = DETECTION_TOLERANCE,
     hold: int = HOLD,
     cap: float = CAP,
 ) -> pd.DataFrame:
-    """One row per run: config columns, ``uses_detector``, :data:`METRICS`, ``param.*``.
+    """One row per run: config columns, :data:`METRICS`, ``param.*``.
 
     ``uses_detector`` is True when the selector has a drift detector (its
     ``detector`` parameter is set). Detection metrics (``mean_delay``,
@@ -388,12 +365,12 @@ def run_table(
     averages the drift points that recovered and ``n_not_recovered`` counts the
     others (drift points where recovery cannot be measured, e.g. a drift at
     the first evaluated step or a segment shorter than ``hold`` windows, count
-    as neither); ``mean_peak_regret``
-    averages all drift points. Detection metrics
-    are recomputed with ``detection_tolerance`` (ASF's ``detection_metrics``).
+    as neither); ``mean_peak_regret`` averages all drift points. Detection
+    metrics use :data:`DETECTION_TOLERANCE` (ASF's ``detection_metrics``).
     Drift metrics are NaN for runs without drift points.
     """
-    steps = add_step_metrics(steps, runs)
+    if "regret" not in steps:
+        steps = add_step_metrics(steps, runs)
     indexed = runs.set_index("run_id")
     drift = drift_metrics(steps, runs, window, tolerance, hold, cap).groupby("run_id")
     derived = pd.DataFrame(
@@ -410,10 +387,15 @@ def run_table(
             "n_drift_signals": indexed["n_drift_signals"],
         }
     )
-    uses_detector = pd.Series(_uses_detector(runs).to_numpy(), index=runs["run_id"])
-    derived = derived.join(
-        _detection(runs, detection_tolerance).where(uses_detector, axis=0)
-    )
+    # summary() leaves them out for runs without drift points
+    detection = indexed.reindex(columns=["mean_delay", "n_missed", "n_false_alarms"])
+    detection["n_false_alarms_strict"] = [
+        strict_false_alarms(points, detected, DETECTION_TOLERANCE) if points else np.nan
+        for points, detected in zip(
+            runs["drift_points"], runs["drift_steps"], strict=True
+        )
+    ]
+    derived = derived.join(detection.where(indexed["uses_detector"], axis=0))
     derived["mean_recovery"] = drift["recovery"].mean()
     derived["mean_peak_regret"] = drift["peak_regret"].mean()
     derived["n_not_recovered"] = drift[["pre_gap", "start", "end", "recovery"]].apply(
@@ -424,7 +406,6 @@ def run_table(
     return pd.concat(
         [
             runs[config],
-            pd.DataFrame({"uses_detector": uses_detector.to_numpy()}, index=runs.index),
             derived[METRICS].reindex(runs["run_id"]).set_axis(runs.index),
             runs[params],
         ],
@@ -439,11 +420,6 @@ def _not_recovered(drift: pd.DataFrame, window: int, hold: int) -> int:
         drift["end"] - drift["start"] >= hold * window
     )
     return int((measurable & drift["recovery"].isna()).sum())
-
-
-def _uses_detector(runs: pd.DataFrame) -> pd.Series:
-    """True for runs whose selector has a drift detector (``detector`` param)."""
-    return runs.get("param.detector.class", pd.Series(index=runs.index)).notna()
 
 
 def _keys(by: Sequence[str]) -> list[str]:
@@ -482,8 +458,6 @@ def aggregate(
         and CI. The column name
         stays ``_ci95`` for any ``confidence``.
     """
-    if "uses_detector" not in table:
-        table = table.assign(uses_detector=_uses_detector(table))
     groups = table.groupby(_keys(by), sort=False)
     values = groups[list(metrics)]
     mean, std, count = values.mean(), values.std(), values.count()
@@ -508,7 +482,7 @@ def aggregate_curves(
     curves
         Output of :func:`rolling_curves`.
     runs
-        Run frame with the group keys and ``drift_points``.
+        Run frame with the group keys, ``uses_detector`` and ``drift_points``.
 
     Returns
     -------
@@ -519,7 +493,6 @@ def aggregate_curves(
         have different drift points, since then a step does not mean the same
         position in the stream.
     """
-    runs = runs.assign(uses_detector=_uses_detector(runs))
     keys = _keys(by)
     n_drifts = runs.groupby(keys)["drift_points"].agg(lambda s: len(set(map(tuple, s))))
     if (n_drifts > 1).any():
@@ -536,15 +509,7 @@ def aggregate_curves(
 
 
 SEGMENT_COLUMNS = ["run_id", "segment", "label", "start", "end", "length"]
-SEGMENT_METRICS = [
-    "closed_gap",
-    "vbs_hit_rate",
-    "mean_user_cost",
-    "mean_vbs_cost",
-    "mean_sbs_cost",
-    "extra_run_rate",
-    "mean_runs",
-]
+SEGMENT_METRICS = ["closed_gap", "vbs_hit_rate"]
 
 
 def segment_labels(drift: dict | None, n_segments: int) -> list[str]:
@@ -597,34 +562,22 @@ def segment_metrics(steps: pd.DataFrame, runs: pd.DataFrame) -> pd.DataFrame:
 
     ``closed_gap`` uses the mean costs inside the segment and the SBS of the
     whole stream (the ``sbs_cost`` column), like the headline closed gap.
-    ``vbs_hit_rate`` is the share of steps with the VBS result and
-    ``mean_runs`` the mean number of solver runs per instance.
+    ``vbs_hit_rate`` is the share of steps with the VBS result.
     """
     from asf.online.evaluation.metrics import closed_gap  # slow import
 
     data = steps.assign(
         segment=step_segments(steps, runs),
-        extra_run=(steps["n_runs"] > 1) * 1.0,
-        vbs_hit=(steps["user_cost"] == steps["vbs_cost"]) * 1.0,
+        vbs_hit_rate=(steps["user_cost"] == steps["vbs_cost"]) * 1.0,
     )
     means = data.groupby(["run_id", "segment"])[
-        ["user_cost", "vbs_cost", "sbs_cost", "extra_run", "n_runs", "vbs_hit"]
+        ["user_cost", "vbs_cost", "sbs_cost", "vbs_hit_rate"]
     ].mean()
     maximize = runs.set_index("run_id")["maximize"]
     means["closed_gap"] = [
         closed_gap(row.user_cost, row.sbs_cost, row.vbs_cost, bool(maximize[run_id]))
         for (run_id, _), row in means.iterrows()
     ]
-    means = means.rename(
-        columns={
-            "user_cost": "mean_user_cost",
-            "vbs_cost": "mean_vbs_cost",
-            "sbs_cost": "mean_sbs_cost",
-            "extra_run": "extra_run_rate",
-            "n_runs": "mean_runs",
-            "vbs_hit": "vbs_hit_rate",
-        }
-    ).reset_index()
-    return segments(runs).merge(means, on=["run_id", "segment"])[
+    return segments(runs).merge(means.reset_index(), on=["run_id", "segment"])[
         SEGMENT_COLUMNS + SEGMENT_METRICS
     ]

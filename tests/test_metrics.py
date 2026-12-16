@@ -3,6 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import pytest
+from asf.online.evaluation import detection_metrics
 from scipy import stats
 
 from conftest import FIXTURE_RESULTS
@@ -18,6 +19,7 @@ from oas_experiments.analysis.metrics import (
     rolling,
     rolling_curves,
     run_table,
+    strict_false_alarms,
 )
 from oas_experiments.results import load_experiment
 
@@ -293,7 +295,7 @@ def test_runs_without_drift_points_give_no_rows():
 def test_run_table_on_fixture(fixture):
     table = run_table(fixture.runs, fixture.steps, window=5)
     params = [c for c in fixture.runs if c.startswith("param.")]
-    assert list(table.columns) == [*CONFIG_COLUMNS, "uses_detector", *METRICS, *params]
+    assert list(table.columns) == [*CONFIG_COLUMNS, *METRICS, *params]
     assert table["run_id"].tolist() == fixture.runs["run_id"].tolist()
     row = table.set_index("run_id").loc[ROOK]
     run = fixture.runs.set_index("run_id").loc[ROOK]
@@ -325,17 +327,15 @@ def test_unmeasurable_recovery_is_not_counted_as_not_recovered(fixture):
 
 def test_detection_metrics_only_for_detector_methods(fixture):
     runs = fixture.runs.copy()
-    runs["drift_steps"] = [
-        [] if r == ROOK else d
-        for r, d in zip(runs["run_id"], runs["drift_steps"], strict=True)
-    ]
+    runs["drift_steps"] = [[29, 30]] * len(runs)  # the second is a repeat
     table = run_table(runs, fixture.steps, window=5).set_index("run_id")
-    silent = table.loc[ROOK]  # detector that never fires: still reported
-    assert silent["uses_detector"] and silent["n_missed"] == 1
-    assert np.isnan(silent["mean_delay"]) and silent["n_false_alarms"] == 0
+    rook = table.loc[ROOK]
+    assert rook["uses_detector"]
+    assert (rook["n_false_alarms"], rook["n_false_alarms_strict"]) == (0, 1)
     bandit = table.loc["sudden-s0__cold__ds-ts__seed0"]
     assert not bandit["uses_detector"]
-    assert bandit[["mean_delay", "n_missed", "n_false_alarms"]].isna().all()
+    detection = ["mean_delay", "n_missed", "n_false_alarms", "n_false_alarms_strict"]
+    assert bandit[detection].isna().all()
     assert table["uses_detector"].sum() == 4  # the rook runs
 
 
@@ -413,9 +413,6 @@ def test_aggregate_curves_rejects_misaligned_runs(fixture):
 
 
 def test_strict_false_alarms_count_repeats_in_the_window():
-    from oas_experiments.analysis.metrics import strict_false_alarms
-    from asf.online.evaluation.metrics import detection_metrics
-
     points, detected = [100, 300], [100, 150, 200, 310, 360, 600]
     # window: 100-200 and 310-360 all detect; only 600 is a false alarm
     assert detection_metrics(points, detected, 100)["n_false_alarms"] == 1

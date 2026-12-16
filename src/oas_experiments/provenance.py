@@ -7,9 +7,7 @@ runs from code that cannot be traced to a commit.
 
 from __future__ import annotations
 
-import functools
 import importlib.metadata
-import json
 import platform
 import re
 import subprocess
@@ -39,9 +37,7 @@ def _git(path: Path, *args: str) -> str | None:
     return done.stdout.strip() if done.returncode == 0 else None
 
 
-def git_state(
-    path: Path, tracked_file: str, untracked_scope: str | None = None
-) -> dict[str, Any]:
+def git_state(path: Path, tracked_file: str) -> dict[str, Any]:
     """Commit and dirty flag of the git checkout that contains ``path``.
 
     ``tracked_file`` (relative to the checkout root) must be tracked there.
@@ -49,7 +45,7 @@ def git_state(
     own one, e.g. when the package sits in a virtualenv inside another repo.
 
     Dirty means: tracked files differ from HEAD, or there are untracked,
-    non-ignored files (only those under ``untracked_scope`` if given).
+    non-ignored files.
     """
     unknown = {"commit": None, "dirty": None, "commit_source": "unknown"}
     root = _git(path, "rev-parse", "--show-toplevel")
@@ -59,17 +55,10 @@ def git_state(
     if _git(top, "ls-files", "--error-unmatch", tracked_file) is None:
         return unknown
     commit = _git(top, "rev-parse", "HEAD")
-    tracked = _git(top, "status", "--porcelain", "--untracked-files=no")
-    scope = ["--", untracked_scope] if untracked_scope else []
-    everything = _git(top, "status", "--porcelain", "--untracked-files=all", *scope)
-    if commit is None or tracked is None or everything is None:
+    status = _git(top, "status", "--porcelain", "--untracked-files=all")
+    if commit is None or status is None:
         return unknown
-    untracked = any(line.startswith("??") for line in everything.splitlines())
-    return {
-        "commit": commit,
-        "dirty": bool(tracked) or untracked,
-        "commit_source": "git",
-    }
+    return {"commit": commit, "dirty": bool(status), "commit_source": "git"}
 
 
 def repo_root() -> Path | None:
@@ -78,46 +67,10 @@ def repo_root() -> Path | None:
     return root if (root / "pyproject.toml").is_file() else None
 
 
-@functools.cache
-def _repo_state() -> dict[str, Any]:
+def repo_state() -> dict[str, Any]:
+    """State of the experiments repository (needs an editable install)."""
     package_dir = Path(oas_experiments.__file__).resolve().parent
     return git_state(package_dir, "src/oas_experiments/__init__.py")
-
-
-def repo_state() -> dict[str, Any]:
-    """State of the experiments repository (needs an editable install).
-
-    Determined once per process: a run records the state it started from.
-    """
-    return dict(_repo_state())
-
-
-def asf_state() -> dict[str, Any]:
-    """State of the imported ASF, with the same meaning as ``meta.asf``.
-
-    ``git``: ASF is imported from a checkout; dirty covers tracked changes and
-    untracked files under ``asf/``. ``direct_url``: ASF was pip-installed from
-    a git URL pinned to a commit; dirty is ``None``. Otherwise ``unknown``.
-    Determined once per process.
-    """
-    return dict(_asf_state())
-
-
-@functools.cache
-def _asf_state() -> dict[str, Any]:
-    import asf
-
-    state = git_state(Path(asf.__file__).resolve().parent, "asf/__init__.py", "asf")
-    if state["commit_source"] == "git":
-        return state
-    try:
-        text = importlib.metadata.distribution("asf").read_text("direct_url.json")
-        commit = json.loads(text or "{}").get("vcs_info", {}).get("commit_id")
-    except (importlib.metadata.PackageNotFoundError, json.JSONDecodeError):
-        commit = None
-    if commit:
-        return {"commit": commit, "dirty": None, "commit_source": "direct_url"}
-    return state
 
 
 def pinned_asf_commit() -> str | None:

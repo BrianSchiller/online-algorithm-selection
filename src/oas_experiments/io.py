@@ -52,11 +52,6 @@ def load_result(path: str | Path) -> Any:
     return OnlineResult.load(Path(path))
 
 
-def result_meta(result: Any) -> dict[str, Any]:
-    """The contents of ``meta.json`` of a loaded result, as a dict."""
-    return result.meta
-
-
 def save_result(result: Any, path: str | Path, overwrite: bool = False) -> Path:
     """Save via ``OnlineResult.save`` so that ``path`` appears only when complete."""
     path = Path(path)

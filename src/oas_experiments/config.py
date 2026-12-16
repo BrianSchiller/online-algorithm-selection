@@ -207,9 +207,14 @@ def _unique(names: list[Any], where: str) -> None:
         raise ConfigError(f"{where} contains duplicates: {duplicates}.")
 
 
+def _is_int(value: Any, minimum: int) -> bool:
+    """An integer (YAML booleans do not count) of at least ``minimum``."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= minimum
+
+
 def _seeds(value: Any, where: str) -> list[int]:
     seeds = _entries(value, where)
-    if any(isinstance(s, bool) or not isinstance(s, int) or s < 0 for s in seeds):
+    if not all(_is_int(s, 0) for s in seeds):
         raise ConfigError(f"{where} must be non-negative integers.")
     _unique(seeds, where)
     return seeds
@@ -277,18 +282,9 @@ def _expand_sweep(method: dict[str, Any], sweep: Any, where: str) -> list[dict]:
 
 
 # ------------------------------------------------------------------ validation
-def parse_config(raw: Any, path: Path | None = None) -> ExperimentConfig:
-    """Validate a parsed config and expand its grid."""
-    top = _mapping(
-        raw,
-        "config",
-        {"name", "evaluation", "seeds", "protocols", "streams", "methods"},
-        {"name", "seeds", "protocols", "streams", "methods"},
-    )
-    name = _name(top["name"], "name")
-
+def _parse_evaluation(value: Any) -> dict[str, Any]:
     evaluation = _mapping(
-        top.get("evaluation") or {}, "evaluation", {"par_factor", "result_mode"}, set()
+        value or {}, "evaluation", {"par_factor", "result_mode"}, set()
     )
     par_factor = evaluation.get("par_factor", 10.0)
     if isinstance(par_factor, bool) or not isinstance(par_factor, (int, float)):
@@ -298,161 +294,147 @@ def parse_config(raw: Any, path: Path | None = None) -> ExperimentConfig:
     result_mode = evaluation.get("result_mode", "best_of_scheduled")
     if result_mode not in RESULT_MODES:
         raise ConfigError(f"evaluation.result_mode must be one of {RESULT_MODES}.")
+    return {"par_factor": float(par_factor), "result_mode": result_mode}
 
+
+def _parse_protocol(entry: Any, where: str) -> dict[str, Any]:
+    p = _mapping(
+        entry, where, {"name", "type", "n_warmstart", "score_from"}, {"name", "type"}
+    )
+    if p["type"] not in PROTOCOL_TYPES:
+        raise ConfigError(f"{where}.type must be one of {PROTOCOL_TYPES}.")
+    warm = p["type"] == "warm"
+    n_warm = p.get("n_warmstart")
+    if warm and not _is_int(n_warm, 1):
+        raise ConfigError(
+            f"{where}: a warm protocol needs an integer n_warmstart >= 1."
+        )
+    if not warm and n_warm not in (None, 0):
+        raise ConfigError(f"{where}: a cold protocol has no n_warmstart.")
+    if warm and "score_from" in p:
+        raise ConfigError(
+            f"{where}: score_from is for cold protocols (a warm start is never scored)."
+        )
+    if "score_from" in p and not _is_int(p["score_from"], 1):
+        raise ConfigError(f"{where}.score_from must be an integer >= 1.")
+    return {
+        "name": _name(p["name"], f"{where}.name"),
+        "type": p["type"],
+        "n_warmstart": n_warm if warm else 0,
+        "score_from": p.get("score_from", 0),
+    }
+
+
+def _parse_stream(entry: Any, where: str) -> dict[str, Any]:
+    s = _mapping(
+        entry, where, {"name", "kind", "seeds", "params", "drift"}, {"name", "kind"}
+    )
+    if s["kind"] not in STREAM_KINDS:
+        raise ConfigError(
+            f"{where}.kind {s['kind']!r} is unknown; available: {sorted(STREAM_KINDS)}."
+        )
+    params = s.get("params") or {}
+    if not isinstance(params, dict):
+        raise ConfigError(f"{where}.params must be a mapping.")
+    drift = s.get("drift")
+    if drift is not None:
+        _mapping(drift, f"{where}.drift", {"builder", "params"}, {"builder"})
+    return {
+        "name": _name(s["name"], f"{where}.name"),
+        "kind": s["kind"],
+        "seeds": _seeds(s.get("seeds", [0]), f"{where}.seeds"),
+        "params": params,
+        "drift": drift,
+    }
+
+
+def _parse_method(entry: Any, where: str, protocols: list[str]) -> list[dict[str, Any]]:
+    """The method, or one method per swept value."""
+    m = _mapping(
+        entry, where, {"name", "selector", "protocols", "sweep"}, {"name", "selector"}
+    )
+    selector = _spec(m["selector"], f"{where}.selector")
+    if "random_state" in selector["params"]:
+        raise ConfigError(
+            f"{where}.selector.params: random_state is set from the `seeds` "
+            "axis; remove it. Use ${seed} to seed nested components."
+        )
+    allowed = _entries(m.get("protocols", protocols), f"{where}.protocols")
+    unknown = [p for p in allowed if p not in protocols]
+    if unknown:
+        raise ConfigError(
+            f"{where}.protocols refers to undefined protocol(s) {unknown}."
+        )
+    _unique(allowed, f"{where}.protocols")
+    method = {
+        "name": _name(m["name"], f"{where}.name"),
+        "selector": selector,
+        "protocols": allowed,
+        "family": m["name"],
+        "sweep": {},
+    }
+    return _expand_sweep(method, m["sweep"], where) if "sweep" in m else [method]
+
+
+def parse_config(raw: Any, path: Path | None = None) -> ExperimentConfig:
+    """Validate a parsed config and expand its grid."""
+    required = {"name", "seeds", "protocols", "streams", "methods"}
+    top = _mapping(raw, "config", required | {"evaluation"}, required)
+    name = _name(top["name"], "name")
+    evaluation = _parse_evaluation(top.get("evaluation"))
     seeds = _seeds(top["seeds"], "seeds")
-
-    protocols: list[dict[str, Any]] = []
-    for i, entry in enumerate(_entries(top["protocols"], "protocols")):
-        where = f"protocols[{i}]"
-        p = _mapping(
-            entry,
-            where,
-            {"name", "type", "n_warmstart", "score_from"},
-            {"name", "type"},
-        )
-        if p["type"] not in PROTOCOL_TYPES:
-            raise ConfigError(f"{where}.type must be one of {PROTOCOL_TYPES}.")
-        n_warm = p.get("n_warmstart")
-        if p["type"] == "warm":
-            if isinstance(n_warm, bool) or not isinstance(n_warm, int) or n_warm < 1:
-                raise ConfigError(
-                    f"{where}: a warm protocol needs an integer n_warmstart >= 1."
-                )
-        elif n_warm not in (None, 0):
-            raise ConfigError(f"{where}: a cold protocol has no n_warmstart.")
-        score_from = p.get("score_from", 0)
-        if p["type"] == "warm" and "score_from" in p:
-            raise ConfigError(
-                f"{where}: score_from is for cold protocols (a warm start is "
-                "never scored)."
-            )
-        if "score_from" in p and (
-            isinstance(score_from, bool)
-            or not isinstance(score_from, int)
-            or score_from < 1
-        ):
-            raise ConfigError(f"{where}.score_from must be an integer >= 1.")
-        protocols.append(
-            {
-                "name": _name(p["name"], f"{where}.name"),
-                "type": p["type"],
-                "n_warmstart": n_warm if p["type"] == "warm" else 0,
-                "score_from": score_from,
-            }
-        )
-    _unique([p["name"] for p in protocols], "protocols")
+    protocols = [
+        _parse_protocol(entry, f"protocols[{i}]")
+        for i, entry in enumerate(_entries(top["protocols"], "protocols"))
+    ]
     protocol_names = [p["name"] for p in protocols]
-
-    streams: list[dict[str, Any]] = []
-    for i, entry in enumerate(_entries(top["streams"], "streams")):
-        where = f"streams[{i}]"
-        s = _mapping(
-            entry, where, {"name", "kind", "seeds", "params", "drift"}, {"name", "kind"}
-        )
-        if s["kind"] not in STREAM_KINDS:
-            raise ConfigError(
-                f"{where}.kind {s['kind']!r} is unknown; "
-                f"available: {sorted(STREAM_KINDS)}."
-            )
-        params = s.get("params") or {}
-        if not isinstance(params, dict):
-            raise ConfigError(f"{where}.params must be a mapping.")
-        drift = s.get("drift")
-        if drift is not None:
-            drift = _mapping(
-                drift, f"{where}.drift", {"builder", "params"}, {"builder"}
-            )
-        streams.append(
-            {
-                "name": _name(s["name"], f"{where}.name"),
-                "kind": s["kind"],
-                "seeds": _seeds(s.get("seeds", [0]), f"{where}.seeds"),
-                "params": params,
-                "drift": drift,
-            }
-        )
+    _unique(protocol_names, "protocols")
+    streams = [
+        _parse_stream(entry, f"streams[{i}]")
+        for i, entry in enumerate(_entries(top["streams"], "streams"))
+    ]
     _unique([s["name"] for s in streams], "streams")
-
-    methods: list[dict[str, Any]] = []
-    for i, entry in enumerate(_entries(top["methods"], "methods")):
-        where = f"methods[{i}]"
-        m = _mapping(
-            entry,
-            where,
-            {"name", "selector", "protocols", "sweep"},
-            {"name", "selector"},
-        )
-        selector = _spec(m["selector"], f"{where}.selector")
-        if "random_state" in selector["params"]:
-            raise ConfigError(
-                f"{where}.selector.params: random_state is set from the `seeds` "
-                "axis; remove it. Use ${seed} to seed nested components."
-            )
-        allowed = m.get("protocols", protocol_names)
-        if not isinstance(allowed, list) or not allowed:
-            raise ConfigError(f"{where}.protocols must be a non-empty list.")
-        unknown = [p for p in allowed if p not in protocol_names]
-        if unknown:
-            raise ConfigError(
-                f"{where}.protocols refers to undefined protocol(s) {unknown}."
-            )
-        _unique(allowed, f"{where}.protocols")
-        method = {
-            "name": _name(m["name"], f"{where}.name"),
-            "selector": selector,
-            "protocols": allowed,
-            "family": m["name"],
-            "sweep": {},
-        }
-        if "sweep" in m:
-            methods.extend(_expand_sweep(method, m["sweep"], where))
-        else:
-            methods.append(method)
+    methods = [
+        method
+        for i, entry in enumerate(_entries(top["methods"], "methods"))
+        for method in _parse_method(entry, f"methods[{i}]", protocol_names)
+    ]
     _unique([m["name"] for m in methods], "methods")
 
-    runs: list[RunSpec] = []
-    for s in streams:
-        for stream_seed in s["seeds"]:
-            for p in protocols:
-                for m in methods:
-                    if p["name"] not in m["protocols"]:
-                        continue
-                    for seed in seeds:
-                        run_id = (
-                            f"{s['name']}-s{stream_seed}__{p['name']}"
-                            f"__{m['name']}__seed{seed}"
-                        )
-                        runs.append(
-                            RunSpec(
-                                experiment=name,
-                                run_id=run_id,
-                                method=m["name"],
-                                selector=jsonable(
-                                    _substitute_seed(m["selector"], seed)
-                                ),
-                                stream=s["name"],
-                                stream_kind=s["kind"],
-                                stream_params=jsonable(s["params"]),
-                                stream_drift=jsonable(s["drift"]),
-                                stream_seed=stream_seed,
-                                protocol=p["name"],
-                                protocol_type=p["type"],
-                                n_warmstart=p["n_warmstart"],
-                                score_from=p["score_from"],
-                                seed=seed,
-                                par_factor=float(par_factor),
-                                result_mode=result_mode,
-                                family=m["family"],
-                                sweep=jsonable(m["sweep"]),
-                            )
-                        )
+    runs = tuple(
+        RunSpec(
+            experiment=name,
+            run_id=f"{s['name']}-s{stream_seed}__{p['name']}__{m['name']}__seed{seed}",
+            method=m["name"],
+            selector=jsonable(_substitute_seed(m["selector"], seed)),
+            stream=s["name"],
+            stream_kind=s["kind"],
+            stream_params=jsonable(s["params"]),
+            stream_drift=jsonable(s["drift"]),
+            stream_seed=stream_seed,
+            protocol=p["name"],
+            protocol_type=p["type"],
+            n_warmstart=p["n_warmstart"],
+            score_from=p["score_from"],
+            seed=seed,
+            family=m["family"],
+            sweep=jsonable(m["sweep"]),
+            **evaluation,
+        )
+        for s in streams
+        for stream_seed in s["seeds"]
+        for p in protocols
+        for m in methods
+        if p["name"] in m["protocols"]
+        for seed in seeds
+    )
     if not runs:
         raise ConfigError("The config expands to zero runs.")
     return ExperimentConfig(
         name=name,
         path=path,
         raw=jsonable(top),
-        runs=tuple(runs),
+        runs=runs,
         _by_id={run.run_id: run for run in runs},
     )
 

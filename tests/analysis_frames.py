@@ -1,4 +1,4 @@
-"""Hand-built frames in the shape of the D2 contract, for the D3 tests.
+"""Small hand-built frames in the shape of ``metrics`` output, for plots and tables.
 
 Streams: ``switch`` (two drift points, one transition interval) and ``calm``
 (no drift). Protocols: ``warm`` and ``cold``. Methods: ``rook`` (detector,
@@ -13,23 +13,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-METRICS = [
-    "closed_gap",
-    "vbs_hit_rate",
-    "mean_user_cost",
-    "solver_cpu",
-    "extra_cpu",
-    "overhead_seconds",
-    "extra_run_rate",
-    "n_drift_signals",
-    "mean_delay",
-    "n_missed",
-    "n_false_alarms",
-    "n_false_alarms_strict",
-    "mean_recovery",
-    "n_not_recovered",
-    "mean_peak_regret",
-]
+from oas_experiments.analysis.metrics import METRICS, aggregate
+
 METHODS = [  # method, family, seeds
     ("rook", "rook", (0, 1)),
     ("ds-ts", "ds-ts", (0, 1)),
@@ -72,19 +57,8 @@ def runs_frame() -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def agg_frame(runs: pd.DataFrame | None = None) -> pd.DataFrame:
-    runs = runs_frame() if runs is None else runs
-    keys = ["stream", "protocol", "protocol_type", "method", "method_family"]
-    keys.append("uses_detector")
-    grouped = runs.groupby(keys)[METRICS]
-    mean, std, n = grouped.mean(), grouped.std(), grouped.size()
-    ci = 1.96 * std.div(np.sqrt(n), axis=0)
-    agg = pd.concat(
-        [mean.add_suffix("_mean"), std.add_suffix("_std"), ci.add_suffix("_ci95")],
-        axis=1,
-    )
-    agg["n"] = n
-    return agg.reset_index()
+def agg_frame() -> pd.DataFrame:
+    return aggregate(runs_frame(), by=("stream", "protocol", "protocol_type", "method"))
 
 
 def curves_frame(n_steps: int = 300) -> pd.DataFrame:

@@ -26,6 +26,7 @@ from typing import Any
 import pandas as pd
 
 from oas_experiments import io
+from oas_experiments.analysis.metrics import DETECTION_TOLERANCE
 
 SUPPORTED_SCHEMA_VERSIONS = (1,)
 
@@ -102,7 +103,7 @@ def flatten_params(params: dict[str, Any], prefix: str = "param") -> dict[str, A
 
 
 def _checked_meta(result: Any, path: Path) -> dict[str, Any]:
-    meta = io.result_meta(result)
+    meta = result.meta
     version = meta.get("schema_version")
     if version not in SUPPORTED_SCHEMA_VERSIONS:
         raise SchemaVersionError(
@@ -181,6 +182,7 @@ def _run_row(result: Any, meta: dict[str, Any]) -> dict[str, Any]:
     run = extra["run"]
     repo = extra.get("repo") or {}
     cutoff = meta["stream"]["cutoff"]
+    params = run["method"]["selector"].get("params") or {}
     row: dict[str, Any] = {
         "run_id": run["run_id"],
         "experiment": run["experiment"],
@@ -200,6 +202,7 @@ def _run_row(result: Any, meta: dict[str, Any]) -> dict[str, Any]:
         "cutoff": math.inf if cutoff is None else cutoff,
         "n_evaluated": meta["stream"]["n_evaluated"],
         "maximize": bool(meta.get("maximize", False)),
+        "uses_detector": bool(params.get("detector")),
         # Stream description for reports (equal for all runs of a stream).
         "n_instances": meta["stream"]["n_instances"],
         "n_features": meta["stream"]["n_features"],
@@ -216,7 +219,7 @@ def _run_row(result: Any, meta: dict[str, Any]) -> dict[str, Any]:
         "drift_steps": list(meta["drift_steps"]),
         "retrain_steps": list(meta["retrain_steps"]),
     }
-    summary = dict(result.summary())
+    summary = dict(result.summary(DETECTION_TOLERANCE))
     clash = sorted(set(summary) & set(row))
     if clash:
         raise ResultError(f"summary() keys clash with config columns: {clash}")
@@ -241,28 +244,12 @@ def _run_row(result: Any, meta: dict[str, Any]) -> dict[str, Any]:
             "selector_config": run["method"]["selector"],
         }
     )
-    row.update(flatten_params(run["method"]["selector"].get("params") or {}))
+    row.update(flatten_params(params))
     return row
 
 
-def load_experiment(
-    experiment_dir: str | Path,
-    *,
-    steps: bool = True,
-    step_columns: Iterable[str] | None = None,
-) -> ExperimentResults:
-    """Load every result under ``<results dir>/<experiment>``.
-
-    Parameters
-    ----------
-    experiment_dir
-        Directory with one sub-directory per run.
-    steps
-        Set to ``False`` to skip building the long per-step frame.
-    step_columns
-        Keep only these per-step columns (``run_id`` is always included).
-    """
-    keep = None if step_columns is None else list(step_columns)
+def load_experiment(experiment_dir: str | Path) -> ExperimentResults:
+    """Load every result under ``<results dir>/<experiment>``."""
     rows: list[dict[str, Any]] = []
     frames: list[pd.DataFrame] = []
     for path in run_directories(experiment_dir):
@@ -271,24 +258,10 @@ def load_experiment(
         result = scored_part(result, score_from(meta))
         meta = result.meta
         rows.append(_run_row(result, meta))
-        if steps:
-            frame = result.steps if keep is None else result.steps[keep]
-            frame = frame.copy()
-            frame.insert(0, "run_id", path.name)
-            frames.append(frame)
+        frame = result.steps.copy()
+        frame.insert(0, "run_id", path.name)
+        frames.append(frame)
     return ExperimentResults(
         runs=pd.DataFrame(rows),
-        steps=pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(),
+        steps=pd.concat(frames, ignore_index=True),
     )
-
-
-def collect_runs(experiment_dir: str | Path) -> pd.DataFrame:
-    """One row per run: config columns, summary metrics, totals, ``param.*``."""
-    return load_experiment(experiment_dir, steps=False).runs
-
-
-def collect_steps(
-    experiment_dir: str | Path, columns: Iterable[str] | None = None
-) -> pd.DataFrame:
-    """One row per run and step; join with :func:`collect_runs` on ``run_id``."""
-    return load_experiment(experiment_dir, step_columns=columns).steps

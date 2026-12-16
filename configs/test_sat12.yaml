@@ -1,5 +1,5 @@
 # First test experiment: the setting of ASF's examples/online/4_aslib_sat12.py
-# run through the experiment pipeline (configs, runner, metrics, figures).
+# run through the experiment pipeline (configs, runner, metrics, report).
 #
 # SAT12-HAND, -INDU and -RAND (same 115 features, 31 solvers, cutoff 1200)
 # played as half of each scenario, then the other halves: five sudden switches
@@ -7,7 +7,7 @@
 # first 100 instances (no runtimes), so the linear bandits get usable contexts.
 #
 #   python -m oas_experiments.launch configs/test_sat12.yaml --jobs 8
-#   python -m oas_experiments.figures results/test_sat12 --out figures/test_sat12
+#   python -m oas_experiments.report results/test_sat12 --out reports/test_sat12
 name: test_sat12
 
 evaluation:

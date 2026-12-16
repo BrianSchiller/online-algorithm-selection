@@ -4,6 +4,7 @@ import json
 
 import pytest
 import yaml
+from asf.online import evaluation
 
 from oas_experiments import io, provenance, run
 from oas_experiments import list as list_cli
@@ -25,7 +26,7 @@ def test_run_writes_one_result_with_provenance(minimal_config_file, tmp_path, ca
 
     result = io.load_result(out)
     assert len(result.steps) == 80
-    meta = io.result_meta(result)
+    meta = result.meta
     assert meta["protocol"] == "cold" and meta["n_warmstart"] == 0
     assert meta["seed"] == 0
     assert meta["stream"]["seed"] == 0 and meta["stream"]["name"] == "sudden"
@@ -51,7 +52,7 @@ def test_warm_run_uses_the_warm_start_prefix(minimal_config_file, tmp_path):
     run_id = "sudden-s0__warm20__static__seed1"
     assert _run(minimal_config_file, tmp_path, "--run-id", run_id) == 0
     result = io.load_result(tmp_path / "results" / "mini" / run_id)
-    meta = io.result_meta(result)
+    meta = result.meta
     assert len(result.steps) == 60
     assert (meta["protocol"], meta["n_warmstart"], meta["seed"]) == ("warm", 20, 1)
     assert meta["stream"]["n_instances"] == 80
@@ -83,7 +84,7 @@ def test_existing_result_of_a_different_config_is_a_conflict(
     assert _run(minimal_config_file, tmp_path, "--run-id", RUN_ID) == 3
     assert "different config" in capsys.readouterr().err
     assert _run(minimal_config_file, tmp_path, "--run-id", RUN_ID, "--overwrite") == 0
-    stored = io.result_meta(io.load_result(tmp_path / "results" / "mini" / RUN_ID))
+    stored = io.load_result(tmp_path / "results" / "mini" / RUN_ID).meta
     assert stored["extra"]["run"]["method"]["selector"]["params"]["gamma"] == 0.5
 
 
@@ -124,7 +125,7 @@ def test_build_errors_are_reported(
 def test_final_refuses_dirty_code(minimal_config_file, tmp_path, monkeypatch, capsys):
     clean = {"commit": "a" * 40, "dirty": False, "commit_source": "git"}
     monkeypatch.setattr(provenance, "pinned_asf_commit", lambda: "a" * 40)
-    monkeypatch.setattr(provenance, "asf_state", lambda: clean)
+    monkeypatch.setattr(evaluation, "asf_provenance", lambda: clean)
 
     monkeypatch.setattr(provenance, "repo_state", lambda: {**clean, "dirty": True})
     assert _run(minimal_config_file, tmp_path, "--run-id", RUN_ID, "--final") == 4
@@ -132,12 +133,12 @@ def test_final_refuses_dirty_code(minimal_config_file, tmp_path, monkeypatch, ca
     assert not (tmp_path / "results").exists()
 
     monkeypatch.setattr(provenance, "repo_state", lambda: clean)
-    monkeypatch.setattr(provenance, "asf_state", lambda: {**clean, "dirty": True})
+    monkeypatch.setattr(evaluation, "asf_provenance", lambda: {**clean, "dirty": True})
     assert _run(minimal_config_file, tmp_path, "--run-id", RUN_ID, "--final") == 4
 
-    monkeypatch.setattr(provenance, "asf_state", lambda: clean)
+    monkeypatch.setattr(evaluation, "asf_provenance", lambda: clean)
     assert _run(minimal_config_file, tmp_path, "--run-id", RUN_ID, "--final") == 0
-    stored = io.result_meta(io.load_result(tmp_path / "results" / "mini" / RUN_ID))
+    stored = io.load_result(tmp_path / "results" / "mini" / RUN_ID).meta
     assert stored["extra"]["final"] is True
 
 
