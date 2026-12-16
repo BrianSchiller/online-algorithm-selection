@@ -72,15 +72,13 @@ methods:
       class: asf.online.selectors.OnlinePairwiseSelector
       params:
         reference_period: 0
-        retrain_policy:
-          class: asf.online.retraining.PeriodicRetrain
-          params: {every: 100}
+        retrain_every: 100
 
   # --- frugal: a second run only for the runner-up, when unsure -----------
   - name: frugal
     selector:
       class: asf.online.selectors.FrugalPairwiseSelector
-      params: {candidate_order: runner_up}
+      params: {candidate_order: runner_up, cutoff: "${stream.cutoff}"}
 
   # As frugal, plus a KS drift detector (fitted after 100 instances): on the
   # instance after a drift signal all solvers run once, then the detector
@@ -90,6 +88,7 @@ methods:
       class: asf.online.selectors.FrugalPairwiseSelector
       params:
         candidate_order: runner_up
+        cutoff: "${stream.cutoff}"
         gate:
           class: asf.online.gate.AfterDriftGate
           params:

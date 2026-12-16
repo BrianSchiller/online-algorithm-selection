@@ -19,6 +19,7 @@ from oas_experiments.analysis.style import method_order
 # the formats are those of :func:`number`.
 MAIN_METRICS = {
     "closed_gap": ("Closed gap", True, "f2"),
+    "vbs_hit_rate": (r"VBS hit (\%)", True, "pct"),
     "mean_user_cost": ("Mean cost", False, "f0"),
     "solved_rate": (r"Solved (\%)", True, "pct"),
     "solver_cpu": ("CPU (h)", None, "hours"),
@@ -40,6 +41,7 @@ DETECTION_METRICS = {
     "mean_delay": ("Delay", False, "f1"),
     "n_missed": ("Missed", False, "count"),
     "n_false_alarms": ("False alarms", False, "count"),
+    "n_false_alarms_strict": ("False alarms (strict)", False, "count"),
 }
 
 
@@ -62,8 +64,8 @@ def number(value: float, fmt: str) -> str:
 def main_table(
     agg: pd.DataFrame, protocol: str, maximize: bool = False
 ) -> tuple[pd.DataFrame, str]:
-    """Closed gap, mean cost, share of solved instances, solver CPU and
-    extra-run rate, per method and stream.
+    """Closed gap, VBS hit rate, mean cost, share of solved instances, solver
+    CPU and extra-run rate, per method and stream.
 
     Parameters
     ----------

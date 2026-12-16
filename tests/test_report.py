@@ -138,6 +138,8 @@ def test_segment_metrics_closed_gap():
     assert seg.at[0, "closed_gap"] == pytest.approx(0.5)
     assert seg.at[1, "closed_gap"] == pytest.approx(-2 / 6)
     assert seg.at[0, "extra_run_rate"] == 0.5 and seg.at[1, "mean_runs"] == 1.0
+    # step 0 is the only one with the VBS result
+    assert list(seg["vbs_hit_rate"]) == [0.5, 0.0]
 
 
 def test_run_count_shares_sum_to_one(ctx):

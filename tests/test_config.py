@@ -219,3 +219,30 @@ def test_swept_name_clashing_with_a_method_is_rejected(minimal_config):
     minimal_config["methods"][0]["name"] = "ds-ts-gamma0.9"
     with pytest.raises(ConfigError, match="duplicates"):
         _swept(minimal_config, {"gamma": [0.9]})
+
+
+def test_score_from_on_cold_protocols(minimal_config):
+    minimal_config["protocols"][1]["score_from"] = 30
+    cfg = parse_config(minimal_config)
+    cold = cfg.get("sudden-s0__cold__ds-ts__seed0")
+    assert cold.score_from == 30
+    assert cold.to_dict()["protocol"]["score_from"] == 30
+    # not set: the stored config stays as before
+    warm = cfg.get("sudden-s0__warm20__ds-ts__seed0")
+    assert warm.score_from == 0
+    assert "score_from" not in warm.to_dict()["protocol"]
+
+
+@pytest.mark.parametrize(
+    ("index", "value", "message"),
+    [
+        (0, 5, "for cold protocols"),
+        (1, 0, "integer >= 1"),
+        (1, True, "integer >= 1"),
+        (1, "500", "integer >= 1"),
+    ],
+)
+def test_score_from_is_validated(minimal_config, index, value, message):
+    minimal_config["protocols"][index]["score_from"] = value
+    with pytest.raises(ConfigError, match=message):
+        parse_config(minimal_config)

@@ -6,11 +6,15 @@
 
 Every result is read with ``OnlineResult.load`` and its ``schema_version`` is
 checked. Config columns come from the resolved config that the runner stored
-in the result, so no config file is needed to load an experiment.
+in the result, so no config file is needed to load an experiment. Runs of a
+cold protocol with ``score_from: n`` are scored from instance ``n`` on: see
+:func:`scored_part`.
 """
 
 from __future__ import annotations
 
+import copy
+import dataclasses
 import json
 import math
 import warnings
@@ -121,6 +125,57 @@ def _checked_meta(result: Any, path: Path) -> dict[str, Any]:
     return meta
 
 
+def score_from(meta: dict[str, Any]) -> int:
+    """First scored step of a run (``protocol.score_from``, default 0)."""
+    return int(meta["extra"]["run"]["protocol"].get("score_from", 0))
+
+
+def scored_part(result: Any, n: int) -> Any:
+    """The result without its first ``n`` steps, as if the stream began at step ``n``.
+
+    The selector still learned from those steps (like Rook et al.'s reference
+    period); they are just not scored. Steps are renumbered from 0, and drift
+    points, transition intervals, drift signals and retrains are shifted
+    (those before step ``n`` are dropped, a transition that started earlier
+    is cut at 0), so ``summary()`` covers only the scored part. ``sbs_cost``
+    stays the SBS of the whole stream: the steps hold only the runs made, so
+    the SBS cannot be chosen again; ``retrain_seconds`` stays the total.
+    """
+    if n == 0:
+        return result
+    if n >= len(result.steps):
+        raise ResultError(
+            f"score_from={n} leaves no scored steps ({len(result.steps)} steps)."
+        )
+
+    def shift(values: Iterable[int]) -> list[int]:
+        return [v - n for v in values if v >= n]
+
+    steps = result.steps[result.steps["step"] >= n].reset_index(drop=True)
+    steps["step"] -= n
+    intervals = [
+        (max(a - n, 0), b - n) for a, b in result.transition_intervals if b > n
+    ]
+    meta = copy.deepcopy(result.meta)
+    meta["stream"].update(
+        n_evaluated=len(steps),
+        drift_points=shift(result.drift_points),
+        transition_intervals=[list(i) for i in intervals],
+    )
+    meta.update(
+        drift_steps=shift(result.drift_steps), retrain_steps=shift(result.retrain_steps)
+    )
+    return dataclasses.replace(
+        result,
+        steps=steps,
+        drift_points=tuple(meta["stream"]["drift_points"]),
+        transition_intervals=tuple(intervals),
+        drift_steps=meta["drift_steps"],
+        retrain_steps=meta["retrain_steps"],
+        meta=meta,
+    )
+
+
 def _run_row(result: Any, meta: dict[str, Any]) -> dict[str, Any]:
     extra = meta["extra"]
     run = extra["run"]
@@ -138,6 +193,7 @@ def _run_row(result: Any, meta: dict[str, Any]) -> dict[str, Any]:
         "protocol": run["protocol"]["name"],
         "protocol_type": run["protocol"]["type"],
         "n_warmstart": run["protocol"]["n_warmstart"],
+        "score_from": score_from(meta),
         "seed": run["seed"],
         "result_mode": meta["result_mode"],
         "par_factor": meta["par_factor"],
@@ -212,6 +268,8 @@ def load_experiment(
     for path in run_directories(experiment_dir):
         result = io.load_result(path)
         meta = _checked_meta(result, path)
+        result = scored_part(result, score_from(meta))
+        meta = result.meta
         rows.append(_run_row(result, meta))
         if steps:
             frame = result.steps if keep is None else result.steps[keep]

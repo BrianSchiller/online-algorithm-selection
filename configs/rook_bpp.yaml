@@ -1,4 +1,5 @@
-# Rook et al. (FOGA 2025) bin-packing streams.
+# Rook et al. (FOGA 2025) bin-packing streams, replicating their Fixed-retrain
+# selector (`fixedretrain50` in their run_experiment.py), not the paper text.
 #
 # Their code uses BppInstances/E_120_N_40_60 (120 items, sizes N(40, 60),
 # capacity 150), although the paper says U(20, 100); the loader reproduces their
@@ -13,16 +14,20 @@ evaluation:
   par_factor: 10.0                       # unused: cutoff is inf
   result_mode: best_of_scheduled         # Rook: the best of the parallel runs counts
 
-seeds: [0]
+seeds: [0]                     # selector seed; the 50 orderings come from the stream seeds
 
 protocols:
-  - {name: warm500, type: warm, n_warmstart: 500}   # Rook's 500-instance reference period
+  # Rook: no prior knowledge. The selector's own reference period replaces a
+  # warm start, so instances 0-499 are evaluated too; the paper scores 500+.
+  - {name: cold, type: cold}
 
 streams:
   # smoothWFFF: all 4000 instances by max(FF, WF) fitness, best first.
   - name: bpp-incremental
     kind: bin_packing
-    seeds: [0, 1]                           # deterministic order (Rook: one ordering)
+    # Rook: one ordering, 50 runs. Stream seeds only reshuffle the 346 exact
+    # ties in the sort key, so this stays effectively one ordering.
+    seeds: &orderings [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49]
     params: &bpp
       root: ../../BPP/BppInstances/E_120_N_40_60   # relative to the working directory
     drift:
@@ -36,7 +41,7 @@ streams:
   # (166 each); here groups are sampled in proportion to their (equal) size.
   - name: bpp-sudden
     kind: bin_packing
-    seeds: [0, 1]               # Rook: 50
+    seeds: *orderings            # Rook: 50
     params: *bpp
     drift:
       builder: grouped
@@ -45,11 +50,11 @@ streams:
         segment_length: [500, 2500, 1000]
 
   # recurrent200: 500 reference (BF/FF), then 300 BF/FF and 200 WF/NF, three
-  # times, ending with 300 BF/FF. Rook may reuse instances across phases; here
-  # no instance repeats.
+  # times, ending with 300 BF/FF. Rook's generator reuses instances across
+  # phases (~540 of 2300 positions repeat); here no instance repeats.
   - name: bpp-recurrent
     kind: bin_packing
-    seeds: [0, 1]               # Rook: 50
+    seeds: *orderings            # Rook: 50
     params: *bpp
     drift:
       builder: grouped
@@ -58,12 +63,15 @@ streams:
         segment_length: [500, 300, 200, 300, 200, 300, 200, 300]
 
 methods:
-  # Rook's fixedretrain50: one extra run per instance, retrain every 50.
+  # Rook's fixedretrain50 as coded: one extra run per instance (the
+  # least-observed algorithm), labels i > j, random choices for the first 50
+  # instances, then a classifier retrained every 50 instances.
   - name: rook-retrain50
     selector:
       class: asf.online.selectors.OnlinePairwiseSelector
       params:
-        variant: paper
+        variant: code              # least-observed extra run, strict > labels
+        reference_period: 50       # their StreamAS trains from instance 50 on
         n_additional: 1
         retrain_every: 50
         maximize: true

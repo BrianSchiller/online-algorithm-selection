@@ -162,6 +162,15 @@ count from the first evaluated instance, so the same stream has its drift at
 a different step under each protocol. Offline baselines only make sense warm:
 give them `protocols: [<warm protocol>]`.
 
+A cold protocol can set `score_from: n` (`{name: cold, type: cold,
+score_from: 500}`): the selector runs on the whole stream as usual, but
+`load_experiment` scores only the instances from `n` on, like the reference
+period of Rook et al. The first `n` steps are dropped when loading, the rest
+is renumbered from 0 (drift points, drift signals and retrains shift with
+it), and `OnlineResult.summary()` is recomputed on the scored part. Only
+`sbs_cost` stays the SBS of the whole stream (the steps hold only the runs
+made, so it cannot be chosen again) and `retrain_seconds` stays the total.
+
 **Selector blocks.** Inside `params`, three forms are built into objects:
 
 | YAML | becomes |
@@ -302,6 +311,7 @@ indexing, `drift_points`, `transition_intervals` (half-open `[start, end)`),
 | --- | --- |
 | `regret` | `user_cost - vbs_cost`; `vbs_cost - user_cost` when maximising |
 | `cum_regret` | cumulative sum of `regret` |
+| `vbs_hit` | 1.0 if the user gets the VBS result (`user_cost == vbs_cost`, so a tie with the VBS counts), else 0.0; its mean is `vbs_hit_rate`, Rook et al.'s selector accuracy |
 | `extra_run` | 1.0 if more than one algorithm ran (`n_runs > 1`), else 0.0; its mean is `extra_run_rate` |
 | `extra_cpu` | `compute_cost - primary_runtime` (CPU of extra runs; NaN when maximising) |
 | `overhead_seconds` | `selector_seconds + detector_seconds` |
@@ -332,12 +342,15 @@ point in the evaluated stream and are ignored.
 
 **Per run** (`run_table`): the config columns, `uses_detector` (the
 selector's `detector` parameter is set), then `closed_gap`,
-`mean_user_cost` (from `OnlineResult.summary()`), `solver_cpu` (total
+`vbs_hit_rate` (share of steps with the VBS result), `mean_user_cost` (from `OnlineResult.summary()`), `solver_cpu` (total
 `compute_cost`), `extra_cpu`, `overhead_seconds` (totals), `extra_run_rate`
 (share of steps with more than one run), `n_drift_signals`; `mean_delay`,
 `n_missed`, `n_false_alarms` (ASF's `detection_metrics` with
 `detection_tolerance`: a signal in `[p, p + tolerance]` detects `p`; NaN
-without a detector, so a detector that never fires shows all drifts missed);
+without a detector, so a detector that never fires shows all drifts missed;
+repeat signals inside a window are not false alarms), `n_false_alarms_strict`
+(only the first signal in a window detects `p`, every other signal is a false
+alarm);
 `mean_recovery` (over the drift points that recovered), `n_not_recovered`
 (measurable drift points that never recovered, see above),
 `mean_peak_regret` (over all drift points); then the `param.*` columns. Drift
@@ -381,7 +394,7 @@ Writes, for every stream and protocol in the results:
 | `front.pdf` | closed gap against solver CPU, one panel per stream and protocol, one line per method family (its sweep), ci95 error bars |
 | `front_overhead.pdf` | the same with selector and detector time added to x |
 | `table_main_<protocol>.tex` | closed gap, solver CPU, extra-run rate, recovery, drift points not recovered from: mean ± ci95 per method and stream; the best closed gap, recovery and not-recovered count in bold (CPU and extra runs are costs, not bolded) |
-| `table_detection_<protocol>.tex` | delay, missed drifts, false alarms of methods with a drift detector |
+| `table_detection_<protocol>.tex` | delay, missed drifts, false alarms (window and strict) of methods with a drift detector |
 
 `--only` takes the part before the stream name (`regret`, `extra_runs`,
 `raster`, `front`, `front_overhead`, `table_main`, `table_detection`).
@@ -416,11 +429,11 @@ Sections, in order:
 
 | section | content |
 | --- | --- |
-| `summary` | the experiment in a few lines (a box if runs are not final or dirty, a note if there are too few cells for tests), the main table (closed gap, mean cost, share of solved instances, CPU, extra-run rate) and the cost-quality front |
+| `summary` | the experiment in a few lines (a box if runs are not final or dirty, a note if there are too few cells for tests), the main table (closed gap, VBS hit rate, mean cost, share of solved instances, CPU, extra-run rate) and the cost-quality front |
 | `stream` | per stream: construction (kind, params, drift builder, schedule, instances, SBS) and, per protocol, drift points, a segment table (most frequent VBS, VBS/SBS cost, unsolved share), oracle costs over time, oracle-best algorithm per segment |
 | `methods` | method, family (with sweeps), protocols (if several), the selector settings set in the config |
 | `results` | per protocol a cost table (runs per instance, CPU of extra runs, overhead, retrains, drift signals); per stream and protocol cumulative regret, solver runs per instance, primary choice per method against the VBS |
-| `drift` | detection tables; per stream and protocol with drift: rolling regret as one panel per method (drift signals as ticks), extra-run rate of the methods with extra runs, closed gap per segment, and per drift point recovery, peak regret and change of the extra-run rate |
+| `drift` | detection tables; per stream and protocol with drift: rolling regret as one panel per method (drift signals as ticks), extra-run rate of the methods with extra runs, closed gap and VBS hit rate per segment, and per drift point recovery, peak regret and change of the extra-run rate |
 | `statistics` | mean ranks, Friedman, Wilcoxon against `online-pairwise` (else the best-ranked method) over the (stream, protocol) cells every method has; empty below three cells or methods |
 | `appendix` | metric definitions, provenance (code, environment, run dates) and every run |
 

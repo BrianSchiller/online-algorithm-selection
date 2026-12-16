@@ -40,6 +40,7 @@ CONFIG_COLUMNS = [
     "protocol",
     "protocol_type",
     "n_warmstart",
+    "score_from",
     "seed",
     "result_mode",
     "par_factor",
@@ -49,6 +50,7 @@ CONFIG_COLUMNS = [
 ]
 METRICS = [
     "closed_gap",
+    "vbs_hit_rate",
     "mean_user_cost",
     "solver_cpu",
     "extra_cpu",
@@ -58,6 +60,7 @@ METRICS = [
     "mean_delay",
     "n_missed",
     "n_false_alarms",
+    "n_false_alarms_strict",
     "mean_recovery",
     "mean_peak_regret",
     "n_not_recovered",
@@ -78,8 +81,8 @@ DRIFT_COLUMNS = [
 
 
 def add_step_metrics(steps: pd.DataFrame, runs: pd.DataFrame) -> pd.DataFrame:
-    """Add ``regret``, ``cum_regret``, ``extra_run``, ``extra_cpu`` and
-    ``overhead_seconds``.
+    """Add ``regret``, ``cum_regret``, ``vbs_hit``, ``extra_run``, ``extra_cpu``
+    and ``overhead_seconds``.
 
     Parameters
     ----------
@@ -92,9 +95,12 @@ def add_step_metrics(steps: pd.DataFrame, runs: pd.DataFrame) -> pd.DataFrame:
     Returns
     -------
     pd.DataFrame
-        A copy of ``steps`` with the five columns added. ``regret`` is
+        A copy of ``steps`` with the six columns added. ``regret`` is
         ``user_cost - vbs_cost`` (``vbs_cost - user_cost`` when maximising), so
-        it is never negative. ``extra_run`` is 1.0 if more than one algorithm
+        it is never negative. ``vbs_hit`` is 1.0 if the user gets the VBS
+        result (``user_cost == vbs_cost``, so a tie with the VBS counts), else
+        0.0; its mean is ``vbs_hit_rate``, Rook et al.'s selector accuracy.
+        ``extra_run`` is 1.0 if more than one algorithm
         ran (``n_runs > 1``), else 0.0; its mean is ``extra_run_rate``.
         ``extra_cpu`` is ``compute_cost -
         primary_runtime`` (NaN when maximising), ``overhead_seconds`` is
@@ -106,6 +112,7 @@ def add_step_metrics(steps: pd.DataFrame, runs: pd.DataFrame) -> pd.DataFrame:
     out = steps.copy()
     sign = np.where(maximize.astype(bool), -1.0, 1.0)
     out["regret"] = sign * (out["user_cost"] - out["vbs_cost"])
+    out["vbs_hit"] = (out["user_cost"] == out["vbs_cost"]).astype(float)
     out["extra_run"] = (out["n_runs"] > 1).astype(float)
     out["extra_cpu"] = out["compute_cost"] - out["primary_runtime"]
     out["overhead_seconds"] = out["selector_seconds"] + out["detector_seconds"]
@@ -317,12 +324,39 @@ def drift_metrics(
     return pd.DataFrame(rows, columns=DRIFT_COLUMNS)
 
 
+def strict_false_alarms(
+    true_points: Sequence[int], detected: Sequence[int], tolerance: int
+) -> int:
+    """False alarms when only the *first* signal in ``[p, p + tolerance]``
+    detects drift point ``p``: every other signal, repeats included, is a
+    false alarm. ASF's ``detection_metrics`` instead lets every signal in the
+    window count for ``p``."""
+    first = set()
+    for p in true_points:
+        hits = [d for d in detected if p <= d <= p + tolerance]
+        if hits:
+            first.add(min(hits))
+    return sum(d not in first for d in detected)
+
+
 def _detection(runs: pd.DataFrame, tolerance: int) -> pd.DataFrame:
     from asf.online.evaluation.metrics import detection_metrics  # slow import
 
-    empty = {"mean_delay": np.nan, "n_missed": np.nan, "n_false_alarms": np.nan}
+    empty = {
+        "mean_delay": np.nan,
+        "n_missed": np.nan,
+        "n_false_alarms": np.nan,
+        "n_false_alarms_strict": np.nan,
+    }
     rows = [
-        detection_metrics(points, detected, tolerance) if points else empty
+        {
+            **detection_metrics(points, detected, tolerance),
+            "n_false_alarms_strict": float(
+                strict_false_alarms(points, detected, tolerance)
+            ),
+        }
+        if points
+        else empty
         for points, detected in zip(
             runs["drift_points"], runs["drift_steps"], strict=True
         )
@@ -343,9 +377,13 @@ def run_table(
 
     ``uses_detector`` is True when the selector has a drift detector (its
     ``detector`` parameter is set). Detection metrics (``mean_delay``,
-    ``n_missed``, ``n_false_alarms``) are NaN for runs without one.
+    ``n_missed``, ``n_false_alarms``, ``n_false_alarms_strict``) are NaN for
+    runs without one. ``n_false_alarms`` does not count repeat signals inside
+    a drift point's window; ``n_false_alarms_strict`` does (see
+    :func:`strict_false_alarms`).
 
-    ``solver_cpu`` is the total ``compute_cost``, ``extra_cpu`` and
+    ``vbs_hit_rate`` is the share of steps on which the user gets the VBS
+    result. ``solver_cpu`` is the total ``compute_cost``, ``extra_cpu`` and
     ``overhead_seconds`` are totals of the step metrics, ``mean_recovery``
     averages the drift points that recovered and ``n_not_recovered`` counts the
     others (drift points where recovery cannot be measured, e.g. a drift at
@@ -361,6 +399,7 @@ def run_table(
     derived = pd.DataFrame(
         {
             "closed_gap": indexed["closed_gap"],
+            "vbs_hit_rate": steps.groupby("run_id")["vbs_hit"].mean(),
             "mean_user_cost": indexed["mean_user_cost"],
             "solver_cpu": indexed["total_compute_cost"],
             # min_count=1: all-NaN (maximisation) stays NaN
@@ -499,6 +538,7 @@ def aggregate_curves(
 SEGMENT_COLUMNS = ["run_id", "segment", "label", "start", "end", "length"]
 SEGMENT_METRICS = [
     "closed_gap",
+    "vbs_hit_rate",
     "mean_user_cost",
     "mean_vbs_cost",
     "mean_sbs_cost",
@@ -557,15 +597,18 @@ def segment_metrics(steps: pd.DataFrame, runs: pd.DataFrame) -> pd.DataFrame:
 
     ``closed_gap`` uses the mean costs inside the segment and the SBS of the
     whole stream (the ``sbs_cost`` column), like the headline closed gap.
-    ``mean_runs`` is the mean number of solver runs per instance.
+    ``vbs_hit_rate`` is the share of steps with the VBS result and
+    ``mean_runs`` the mean number of solver runs per instance.
     """
     from asf.online.evaluation.metrics import closed_gap  # slow import
 
     data = steps.assign(
-        segment=step_segments(steps, runs), extra_run=(steps["n_runs"] > 1) * 1.0
+        segment=step_segments(steps, runs),
+        extra_run=(steps["n_runs"] > 1) * 1.0,
+        vbs_hit=(steps["user_cost"] == steps["vbs_cost"]) * 1.0,
     )
     means = data.groupby(["run_id", "segment"])[
-        ["user_cost", "vbs_cost", "sbs_cost", "extra_run", "n_runs"]
+        ["user_cost", "vbs_cost", "sbs_cost", "extra_run", "n_runs", "vbs_hit"]
     ].mean()
     maximize = runs.set_index("run_id")["maximize"]
     means["closed_gap"] = [
@@ -579,6 +622,7 @@ def segment_metrics(steps: pd.DataFrame, runs: pd.DataFrame) -> pd.DataFrame:
             "sbs_cost": "mean_sbs_cost",
             "extra_run": "extra_run_rate",
             "n_runs": "mean_runs",
+            "vbs_hit": "vbs_hit_rate",
         }
     ).reset_index()
     return segments(runs).merge(means, on=["run_id", "segment"])[

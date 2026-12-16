@@ -170,3 +170,38 @@ def test_empty_or_missing_experiment(tmp_path):
         collect_runs(tmp_path)
     with pytest.raises(ResultError, match="not a directory"):
         collect_runs(tmp_path / "nope")
+
+
+def test_score_from_drops_the_unscored_steps(experiment_copy):
+    def score_from_10(meta):
+        meta["extra"]["run"]["protocol"]["score_from"] = 10
+
+    _edit_meta(experiment_copy / RUN, score_from_10)
+    full = load_experiment(EXPERIMENT)
+    part = load_experiment(experiment_copy)
+    run = part.runs.set_index("run_id").loc[RUN]
+    steps = part.steps[part.steps["run_id"] == RUN]
+    before = full.steps[full.steps["run_id"] == RUN]
+    # renumbered from 0; drift point 25, drift signal and retrain at 29 shift by 10
+    assert list(steps["step"]) == list(range(30))
+    assert steps["user_cost"].tolist() == before["user_cost"].iloc[10:].tolist()
+    assert (run["score_from"], run["n_evaluated"]) == (10, 30)
+    assert run["drift_points"] == [15]
+    assert (run["drift_steps"], run["retrain_steps"]) == ([19], [19])
+    # the summary covers only the scored steps
+    assert run["mean_user_cost"] == pytest.approx(before["user_cost"].iloc[10:].mean())
+    # other runs are untouched and report score_from 0
+    other = part.runs[part.runs["run_id"] != RUN]
+    assert (other["score_from"] == 0).all()
+    assert other["n_evaluated"].tolist() == (
+        full.runs[full.runs["run_id"] != RUN]["n_evaluated"].tolist()
+    )
+
+
+def test_score_from_must_leave_steps(experiment_copy):
+    def too_late(meta):
+        meta["extra"]["run"]["protocol"]["score_from"] = 40
+
+    _edit_meta(experiment_copy / RUN, too_late)
+    with pytest.raises(ResultError, match="no scored steps"):
+        load_experiment(experiment_copy)

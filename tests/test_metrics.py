@@ -109,6 +109,7 @@ def test_step_metrics_by_hand():
     assert out["cum_regret"].tolist() == [2, 5, 8, 8, 15]
     assert out["extra_cpu"].tolist() == [2, 0, 5, 0, 0]
     assert out["extra_run"].tolist() == [0, 1, 0, 0, 1]
+    assert out["vbs_hit"].tolist() == [0, 0, 0, 1, 0]
     assert out["overhead_seconds"].tolist() == pytest.approx([0.11, 0.2, 0.3, 0.4, 0.5])
     assert "regret" not in steps  # input untouched
 
@@ -129,6 +130,7 @@ def test_step_metrics_maximisation():
     runs = _runs("m", []).assign(maximize=True)
     out = add_step_metrics(steps, runs)
     assert out["regret"].tolist() == [2, 0]
+    assert out["vbs_hit"].tolist() == [0, 1]
     assert out["extra_cpu"].isna().all()
 
 
@@ -306,6 +308,8 @@ def test_run_table_on_fixture(fixture):
     for column in ["closed_gap", "mean_delay", "n_missed", "n_false_alarms"]:
         assert row[column] == run[column]
     assert row["mean_delay"] == 4  # signal at 29, drift at 25
+    hits = steps["user_cost"] == steps["vbs_cost"]
+    assert row["vbs_hit_rate"] == pytest.approx(hits.mean())
     drift = drift_metrics(fixture.steps, fixture.runs, window=5)
     assert len(drift) == 10
     assert row["mean_peak_regret"] == drift.set_index("run_id").loc[ROOK, "peak_regret"]
@@ -406,3 +410,17 @@ def test_aggregate_curves_rejects_misaligned_runs(fixture):
     curves = rolling_curves(fixture.steps, "user_cost", window=5)
     with pytest.raises(ValueError, match="different drift points"):
         aggregate_curves(curves, runs)
+
+
+def test_strict_false_alarms_count_repeats_in_the_window():
+    from oas_experiments.analysis.metrics import strict_false_alarms
+    from asf.online.evaluation.metrics import detection_metrics
+
+    points, detected = [100, 300], [100, 150, 200, 310, 360, 600]
+    # window: 100-200 and 310-360 all detect; only 600 is a false alarm
+    assert detection_metrics(points, detected, 100)["n_false_alarms"] == 1
+    # strict: 100 and 310 detect; 150, 200, 360 and 600 are false alarms
+    assert strict_false_alarms(points, detected, 100) == 4
+    # one signal shared by two close drift points counts once
+    assert strict_false_alarms([100, 150], [160, 170], 100) == 1
+    assert strict_false_alarms([100], [], 100) == 0

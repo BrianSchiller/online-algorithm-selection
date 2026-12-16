@@ -92,9 +92,7 @@ methods:
         n_additional: 1
         reference_period: 300
         model_class: {type: sklearn.tree.DecisionTreeClassifier}
-        retrain_policy:
-          class: asf.online.retraining.PeriodicRetrain
-          params: {every: 100}
+        retrain_every: 100
 
   # --- frugal pairwise: a second run only when unsure ---------------------
   - name: frugal-unc
@@ -107,6 +105,7 @@ methods:
           type: sklearn.ensemble.RandomForestClassifier
           params: {n_estimators: 50}
         update_every: 10
+        cutoff: "${stream.cutoff}"
         gate:
           class: asf.online.gate.UncertaintyGate
           params: {rate: 0.25, random_state: "${seed}"}

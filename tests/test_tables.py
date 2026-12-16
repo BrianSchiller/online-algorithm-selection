@@ -21,12 +21,12 @@ def test_main_table_frame_shape():
         "unc-rate0.5",
     ]
     assert frame.columns.names == ["stream", "metric", "stat"]
-    assert frame.shape[1] == 2 * 5 * 2  # streams x metrics x (mean, ci95)
+    assert frame.shape[1] == 2 * 6 * 2  # streams x metrics x (mean, ci95)
 
 
 def test_main_table_bolds_best_per_column():
     _, latex = tables.main_table(agg_frame(), "warm")
-    assert latex.startswith(r"\begin{tabular}{l" + "r" * 10 + "}")
+    assert latex.startswith(r"\begin{tabular}{l" + "r" * 12 + "}")
     assert r"\toprule" in latex and r"\bottomrule" in latex
     # Every metric grows with the method's position in METHODS: the last one
     # (single, one seed, no CI) has the best closed gap, rook the best of the rest.
@@ -40,8 +40,8 @@ def test_main_table_does_not_bold_costs():
     _, latex = tables.main_table(agg_frame(), "warm")
     for method in ["rook", "single", "unc-rate0.1", "unc-rate0.5"]:
         row = _row(latex, method)
-        # per stream: closed gap, mean cost, solved, CPU, extra runs
-        costs = row[4::5] + row[5::5]
+        # per stream: closed gap, VBS hit, mean cost, solved, CPU, extra runs
+        costs = row[5::6] + row[6::6]
         assert not any(cell.startswith(r"\textbf") for cell in costs), method
 
 
@@ -51,8 +51,8 @@ def test_main_table_missing_ci_and_missing_metric():
     _, latex = tables.main_table(agg, "cold")
     single = _row(latex, "single")
     assert "$\\pm$" not in single[1]  # one seed: ci95 is NaN
-    assert _row(latex, "ds-ts")[4] == "--"
-    assert _row(latex, "rook")[3] == "--"  # the frame has no solved_rate
+    assert _row(latex, "ds-ts")[5] == "--"
+    assert _row(latex, "rook")[4] == "--"  # the frame has no solved_rate
 
 
 def test_main_table_escapes_names():

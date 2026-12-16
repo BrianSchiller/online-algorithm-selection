@@ -25,6 +25,7 @@ streams:
     seeds: [0, 1]                           # deterministic order (Rook: one ordering)
     params: &bpp
       root: ../../BPP/BppInstances/E_120_N_40_60   # relative to the working directory
+      standardize: 500   # scale features by the warm start (linear bandits need it)
     drift:
       builder: sorted
       params:

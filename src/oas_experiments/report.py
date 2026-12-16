@@ -250,6 +250,8 @@ METRIC_DEFINITIONS = {
     "Closed gap": "Share of the gap between SBS and VBS (mean cost) that a method "
     "closes: 1 = VBS, 0 = SBS, negative = worse than the SBS.",
     "Mean cost": "Mean cost per instance as the user sees it.",
+    "VBS hit": "Share of instances on which the user gets the result of the VBS "
+    "(a tie with the VBS counts); Rook et al.'s selector accuracy.",
     "Solved": "Share of instances on which the user gets a result within the cutoff.",
     "Solver CPU": "Total runtime of all solver runs, extra runs included, in "
     "hours; a timeout counts the cutoff, not the penalty.",
@@ -270,7 +272,9 @@ METRIC_DEFINITIONS = {
     "Peak regret": "Highest rolling regret between a drift point and the next one.",
     "Detection": f"A drift signal within {metrics.DETECTION_TOLERANCE} steps after "
     "a drift point detects it (delay in steps); a drift point without one is "
-    "missed, other signals are false alarms.",
+    "missed, signals outside every such window are false alarms. False alarms "
+    "(strict): only the first signal after a drift point detects it, so repeat "
+    "signals inside the window count as false alarms too.",
 }
 
 
@@ -320,10 +324,22 @@ def _single(ctx: Context) -> bool:
 
 def _part(ctx: Context, name: str, protocol: str) -> str:
     """A subsection heading per (stream, protocol) pair; none if there is only
-    one (headings without text of their own float away from the figures)."""
+    one. The floats of the previous pair are placed first, and the heading
+    is not left alone at the bottom of a page."""
     if _single(ctx):
         return ""
-    return f"\\subsection{{{escape(f'{name}, {protocol}')}}}\n"
+    return (
+        "\\FloatBarrier\n\\Needspace{0.6\\textheight}\n"
+        f"\\subsection{{{escape(f'{name}, {protocol}')}}}\n"
+    )
+
+
+def _on(ctx: Context, name: str, protocol: str) -> str:
+    """Caption prefix naming the stream (and protocol) if the report has
+    several, so figures and tables of different pairs are not mixed up."""
+    parts = [name] if ctx.runs["stream"].nunique() > 1 else []
+    parts += [protocol] if ctx.runs["protocol"].nunique() > 1 else []
+    return f"{escape(', '.join(parts))}: " if parts else ""
 
 
 def _seeds(runs: pd.DataFrame) -> str:
@@ -345,6 +361,12 @@ def _protocol_text(row: pd.Series) -> str:
         return (
             f"{escape(row['protocol'])}: fitted on the first {row['n_warmstart']} "
             "instances (all solvers observed), evaluated on the rest"
+        )
+    if row["score_from"]:
+        return (
+            f"{escape(row['protocol'])}: no warm start; the selector learns from "
+            f"the first {row['score_from']} instances as usual, but only the rest "
+            "is scored"
         )
     return f"{escape(row['protocol'])}: no warm start, the whole stream is evaluated"
 
@@ -435,6 +457,7 @@ def summary(ctx: Context, out: Out) -> str:
         text += table_env(
             tables.main_table(ctx.agg, protocol, quality)[1],
             f"Main results{which} ({_seeds(runs)}). Closed gap: 1 = VBS, 0 = SBS. "
+            "VBS hit: instances on which the user gets the VBS result. "
             f"{columns} Best value per column in bold.",
         )
     cost = "solver runs per instance" if quality else "solver CPU"
@@ -542,7 +565,7 @@ def _stream_protocol(
         f"VBS {measure}",
         f"SBS {measure}",
     ] + ([] if quality else ["Unsolved"])
-    tag = _tag(name, protocol)
+    tag, on = _tag(name, protocol), _on(ctx, name, protocol)
     seed = "" if run["stream_seed"] == 0 else f" (stream seed {run['stream_seed']})"
     facts = {
         "Evaluated": f"{run['n_evaluated']} instances"
@@ -550,6 +573,8 @@ def _stream_protocol(
             f" after {run['n_warmstart']} warm-start instances (SBS of "
             f"the warm start: {escape(run['sbs_algorithm_warmstart'])})"
             if run["n_warmstart"]
+            else f" after {run['score_from']} unscored instances"
+            if run["score_from"]
             else ""
         ),
         "Drift points": "steps " + _join(run["drift_points"])
@@ -562,7 +587,7 @@ def _stream_protocol(
     body = (
         table_env(
             simple_tabular(header, rows, "llrlrr" + ("" if quality else "r")),
-            f"Segments between drift points{seed}. "
+            f"{on}Segments between drift points{seed}. "
             + (
                 "Fitness values are means over the segment."
                 if quality
@@ -573,7 +598,7 @@ def _stream_protocol(
         + out.figure(
             plots.oracle_costs(ctx.steps, ctx.runs, name, protocol, width=out.width)[0],
             f"oracle_costs_{tag}",
-            f"Mean {measure} of the VBS and the SBS over the last "
+            f"{on}Mean {measure} of the VBS and the SBS over the last "
             f"{metrics.WINDOW} steps{'' if quality else ' (log scale)'}; drift "
             "points dashed.",
         )
@@ -582,7 +607,7 @@ def _stream_protocol(
                 ctx.steps, ctx.runs, name, protocol, width=out.width
             )[0],
             f"segment_oracle_{tag}",
-            "How often each algorithm is the VBS, per segment (rows sum to 1).",
+            f"{on}How often each algorithm is the VBS, per segment (rows sum to 1).",
         )
     )
     return facts, body
@@ -648,7 +673,7 @@ def results(ctx: Context, out: Out) -> str:
             "detector time.",
         )
     for name, protocol in _pairs(ctx.runs):
-        tag = _tag(name, protocol)
+        tag, on = _tag(name, protocol), _on(ctx, name, protocol)
         text += (
             _part(ctx, name, protocol)
             + out.figure(
@@ -656,21 +681,21 @@ def results(ctx: Context, out: Out) -> str:
                     ctx.cum_regret, ctx.runs, name, protocol, width=out.width
                 )[0],
                 f"cum_regret_{tag}",
-                f"Cumulative regret ({_seeds(ctx.runs)}); drift points dashed.",
+                f"{on}Cumulative regret ({_seeds(ctx.runs)}); drift points dashed.",
             )
             + out.figure(
                 plots.runs_per_instance(
                     ctx.steps, ctx.runs, name, protocol, width=out.width
                 )[0],
                 f"runs_per_instance_{tag}",
-                "Share of instances by number of solver runs.",
+                f"{on}Share of instances by number of solver runs.",
             )
             + out.figure(
                 plots.selection_heatmap(
                     ctx.steps, ctx.runs, name, protocol, width=out.width
                 )[0],
                 f"selection_{tag}",
-                "Share of instances on which each algorithm was the primary "
+                f"{on}Share of instances on which each algorithm was the primary "
                 "choice, per method, and how often it is the VBS (first row). "
                 "Rows sum to 1.",
             )
@@ -692,13 +717,14 @@ def drift(ctx: Context, out: Out) -> str:
                 latex,
                 f"Drift detection{which}: delay in steps, missed drift points and "
                 f"false alarms (a signal counts within "
-                f"{metrics.DETECTION_TOLERANCE} steps of a drift point).",
+                f"{metrics.DETECTION_TOLERANCE} steps of a drift point; strict: "
+                f"only the first such signal counts, repeats are false alarms).",
             )
     for name, protocol in _pairs(ctx.runs):
         runs = _select(ctx.runs, name, protocol)
         if not runs["drift_points"].map(len).any():
             continue
-        tag = _tag(name, protocol)
+        tag, on = _tag(name, protocol), _on(ctx, name, protocol)
         signals = (
             " Ticks at the bottom are drift signals."
             if runs["uses_detector"].any()
@@ -715,7 +741,7 @@ def drift(ctx: Context, out: Out) -> str:
                 width=out.width,
             )[0],
             f"regret_{tag}",
-            f"Rolling regret ({metrics.WINDOW} steps), one panel per method with "
+            f"{on}Rolling regret ({metrics.WINDOW} steps), one panel per method with "
             f"the others in grey; drift points dashed.{signals}",
         )
         extra = ctx.agg[
@@ -734,7 +760,7 @@ def drift(ctx: Context, out: Out) -> str:
                     width=out.width,
                 )[0],
                 f"extra_runs_{tag}",
-                f"Share of instances with more than one solver run (last "
+                f"{on}Share of instances with more than one solver run (last "
                 f"{metrics.WINDOW} steps), for the methods that run extra solvers.",
             )
 
@@ -749,7 +775,19 @@ def drift(ctx: Context, out: Out) -> str:
                 headers={i: escape(s) for i, s in short.items()},
                 higher=True,
             )[1],
-            "Closed gap per segment (against the SBS of the whole stream).",
+            f"{on}Closed gap per segment (against the SBS of the whole stream).",
+        )
+        text += table_env(
+            tables.pivot_table(
+                segments,
+                "segment",
+                "vbs_hit_rate",
+                headers={i: escape(s) for i, s in short.items()},
+                higher=True,
+                fmt="pct",
+            )[1],
+            f"{on}VBS hit rate per segment (\\%): instances on which the user "
+            "gets the VBS result.",
         )
         points = _select(ctx.drift, name, protocol)
         point_labels = points.drop_duplicates("drift_index").set_index("drift_index")
@@ -798,7 +836,7 @@ def drift(ctx: Context, out: Out) -> str:
                     higher=higher,
                     fmt=fmt,
                 )[1],
-                what,
+                on + what,
             )
     return text
 

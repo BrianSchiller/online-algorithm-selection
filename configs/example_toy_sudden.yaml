@@ -50,7 +50,7 @@ methods:
         model_class: {type: sklearn.tree.DecisionTreeClassifier}   # {type} -> the class itself
         detector:
           class: asf.online.drift.pca_reconstruction.PCAReconstructionDetector
-          params: {chunk_size: 50}
+          params: {chunk_size: 50, random_state: "${seed}"}
 
   - name: ds-ts
     selector:

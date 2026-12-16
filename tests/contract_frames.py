@@ -15,6 +15,7 @@ import pandas as pd
 
 METRICS = [
     "closed_gap",
+    "vbs_hit_rate",
     "mean_user_cost",
     "solver_cpu",
     "extra_cpu",
@@ -24,6 +25,7 @@ METRICS = [
     "mean_delay",
     "n_missed",
     "n_false_alarms",
+    "n_false_alarms_strict",
     "mean_recovery",
     "n_not_recovered",
     "mean_peak_regret",
@@ -61,6 +63,7 @@ def runs_frame() -> pd.DataFrame:
                         mean_delay=5.0 + seed if detector else np.nan,
                         n_missed=0.0 if detector else np.nan,
                         n_false_alarms=1.0 + seed if detector else np.nan,
+                        n_false_alarms_strict=2.0 + seed if detector else np.nan,
                         drift_points=points,
                         transition_intervals=intervals,
                         drift_steps=[105, 210 + seed] if detector else [],

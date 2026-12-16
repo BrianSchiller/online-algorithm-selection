@@ -67,6 +67,7 @@ class RunSpec:
     par_factor: float
     result_mode: str
     family: str = ""
+    score_from: int = 0
     sweep: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -95,6 +96,8 @@ class RunSpec:
                     "name": self.protocol,
                     "type": self.protocol_type,
                     "n_warmstart": self.n_warmstart,
+                    # only when set, so other stored configs stay as-is
+                    **({"score_from": self.score_from} if self.score_from else {}),
                 },
                 "seed": self.seed,
                 "evaluation": {
@@ -301,7 +304,12 @@ def parse_config(raw: Any, path: Path | None = None) -> ExperimentConfig:
     protocols: list[dict[str, Any]] = []
     for i, entry in enumerate(_entries(top["protocols"], "protocols")):
         where = f"protocols[{i}]"
-        p = _mapping(entry, where, {"name", "type", "n_warmstart"}, {"name", "type"})
+        p = _mapping(
+            entry,
+            where,
+            {"name", "type", "n_warmstart", "score_from"},
+            {"name", "type"},
+        )
         if p["type"] not in PROTOCOL_TYPES:
             raise ConfigError(f"{where}.type must be one of {PROTOCOL_TYPES}.")
         n_warm = p.get("n_warmstart")
@@ -312,11 +320,24 @@ def parse_config(raw: Any, path: Path | None = None) -> ExperimentConfig:
                 )
         elif n_warm not in (None, 0):
             raise ConfigError(f"{where}: a cold protocol has no n_warmstart.")
+        score_from = p.get("score_from", 0)
+        if p["type"] == "warm" and "score_from" in p:
+            raise ConfigError(
+                f"{where}: score_from is for cold protocols (a warm start is "
+                "never scored)."
+            )
+        if "score_from" in p and (
+            isinstance(score_from, bool)
+            or not isinstance(score_from, int)
+            or score_from < 1
+        ):
+            raise ConfigError(f"{where}.score_from must be an integer >= 1.")
         protocols.append(
             {
                 "name": _name(p["name"], f"{where}.name"),
                 "type": p["type"],
                 "n_warmstart": n_warm if p["type"] == "warm" else 0,
+                "score_from": score_from,
             }
         )
     _unique([p["name"] for p in protocols], "protocols")
@@ -417,6 +438,7 @@ def parse_config(raw: Any, path: Path | None = None) -> ExperimentConfig:
                                 protocol=p["name"],
                                 protocol_type=p["type"],
                                 n_warmstart=p["n_warmstart"],
+                                score_from=p["score_from"],
                                 seed=seed,
                                 par_factor=float(par_factor),
                                 result_mode=result_mode,

@@ -231,9 +231,11 @@ def cost_quality_front(
     if data.empty:
         ax.text(0.5, 0.5, "no CPU data", transform=ax.transAxes, ha="center")
     unit = "h" if hours else "s"
-    xlabel = f"Solver CPU + overhead ({unit})" if overhead else f"Solver CPU ({unit})"
+    xlabel = f"Total CPU ({unit})" if overhead else f"Solver CPU ({unit})"
     xlabel = "Solver runs per instance" if by_runs else xlabel
-    ax.set(xlabel=xlabel, ylabel="Closed gap", title=f"{stream}, {protocol}")
+    # the user gets the first finished run: closed gap of the wall-clock time
+    ylabel = "Closed gap" if by_runs else "Closed gap (wall-clock time)"
+    ax.set(xlabel=xlabel, ylabel=ylabel, title=f"{stream}, {protocol}")
     _legend(ax)
     return fig, ax
 

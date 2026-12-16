@@ -105,7 +105,8 @@ def test_front_one_line_per_family_and_single_markers():
     assert list(unc.get_xdata()) == sorted(unc.get_xdata())
     assert fronts["rook"].lines[0].get_linestyle() == "None"
     assert unc.get_marker() == style.PROTOCOL_MARKERS["warm"]
-    assert ax.get_xlabel() == "Solver CPU (s)" and ax.get_ylabel() == "Closed gap"
+    assert ax.get_xlabel() == "Solver CPU (s)"
+    assert ax.get_ylabel() == "Closed gap (wall-clock time)"
 
 
 def test_front_error_bars_skip_missing_ci():
@@ -128,7 +129,7 @@ def test_front_overhead_adds_to_x():
         (agg.stream == "switch") & (agg.protocol == "warm") & (agg.method == "rook")
     ]
     assert np.allclose(x1 - x0, row["overhead_seconds_mean"])
-    assert extra.get_xlabel() == "Solver CPU + overhead (s)"
+    assert extra.get_xlabel() == "Total CPU (s)"
 
 
 def test_front_drops_nan_cpu_with_warning():
