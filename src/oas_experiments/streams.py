@@ -66,11 +66,23 @@ def _bin_packing(
     BF, FF, NF and WF (higher is better, cutoff ``inf``), so every selector
     needs ``maximize: true``. ``drift`` works as for ``aslib``; grouped
     labels default to ``best_algorithm`` (the fittest heuristic).
+
+    ``order`` (instead of ``drift``) replays fixed streams from a CSV with
+    columns ``seed, instance_id, segment`` in stream order, e.g. Rook et
+    al.'s exact streams (``configs/rook_orders``): the stream seed picks the
+    rows, drift points are where ``segment`` changes, instances may repeat.
     """
     from asf.online.streams.loaders import load_bin_packing
 
-    _check_params("bin_packing", params, {"root"})
+    _check_params("bin_packing", params, {"root"}, optional={"order"})
     features, performance, cutoff = load_bin_packing(str(params["root"]))
+    if "order" in params:
+        if drift is not None:
+            raise ValueError("A bin_packing stream takes `order` or `drift`, not both.")
+        stream = _replayed_stream(features, performance, cutoff, params["order"], seed)
+        if params.get("standardize") is not None:
+            standardize(stream, params["standardize"])
+        return stream
     return _ordered_stream(
         features,
         performance,
@@ -82,14 +94,52 @@ def _bin_packing(
     )
 
 
-def _check_params(kind: str, params: dict[str, Any], required: set[str]) -> None:
-    """Required parameters plus the optional ``standardize``, nothing else."""
+def _check_params(
+    kind: str,
+    params: dict[str, Any],
+    required: set[str],
+    optional: frozenset[str] | set[str] = frozenset(),
+) -> None:
+    """Required parameters plus ``standardize`` and ``optional``, nothing else."""
     missing = sorted(required - set(params))
     if missing:
         raise ValueError(f"Stream kind {kind!r} needs the parameter(s) {missing}.")
-    unknown = sorted(set(params) - required - {"standardize"})
+    unknown = sorted(set(params) - required - {"standardize"} - set(optional))
     if unknown:
         raise ValueError(f"Stream kind {kind!r} has no parameter(s) {unknown}.")
+
+
+def _replayed_stream(
+    features: Any, performance: Any, cutoff: float, path: str, seed: int
+) -> InstanceStream:
+    """The stream of ``seed`` in an order file (see ``_bin_packing``)."""
+    import pandas as pd
+    from asf.online.streams import InstanceStream
+
+    table = pd.read_csv(path, dtype={"instance_id": str})
+    rows = table[table["seed"] == seed]
+    if rows.empty:
+        raise ValueError(f"Order file {path!r} has no stream for seed {seed}.")
+    ids = rows["instance_id"].tolist()
+    unknown = sorted(set(ids) - set(features.index))
+    if unknown:
+        raise ValueError(
+            f"Order file {path!r} names unknown instances, e.g. {unknown[:3]}."
+        )
+    segment = rows["segment"].to_numpy()
+    drift_points = tuple(int(i) for i in (segment[1:] != segment[:-1]).nonzero()[0] + 1)
+    # a repeated instance gets a unique id: <id>~1 for its second occurrence, ...
+    k = rows.groupby("instance_id").cumcount().to_numpy()
+    index = pd.Index(
+        [i if n == 0 else f"{i}~{n}" for i, n in zip(ids, k, strict=True)],
+        name="instance_id",
+    )
+    return InstanceStream(
+        features.loc[ids].set_axis(index),
+        performance.loc[ids].set_axis(index),
+        cutoff,
+        drift_points=drift_points,
+    )
 
 
 def _ordered_stream(

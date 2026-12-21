@@ -382,7 +382,9 @@ def parse_config(raw: Any, path: Path | None = None) -> ExperimentConfig:
     top = _mapping(raw, "config", required | {"evaluation"}, required)
     name = _name(top["name"], "name")
     evaluation = _parse_evaluation(top.get("evaluation"))
-    seeds = _seeds(top["seeds"], "seeds")
+    # `seeds: stream`: the selector seed is the stream seed (one run per stream)
+    paired = top["seeds"] == "stream"
+    seeds = [] if paired else _seeds(top["seeds"], "seeds")
     protocols = [
         _parse_protocol(entry, f"protocols[{i}]")
         for i, entry in enumerate(_entries(top["protocols"], "protocols"))
@@ -426,7 +428,7 @@ def parse_config(raw: Any, path: Path | None = None) -> ExperimentConfig:
         for p in protocols
         for m in methods
         if p["name"] in m["protocols"]
-        for seed in seeds
+        for seed in ([stream_seed] if paired else seeds)
     )
     if not runs:
         raise ConfigError("The config expands to zero runs.")

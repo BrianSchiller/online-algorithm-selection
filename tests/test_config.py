@@ -246,3 +246,11 @@ def test_score_from_is_validated(minimal_config, index, value, message):
     minimal_config["protocols"][index]["score_from"] = value
     with pytest.raises(ConfigError, match=message):
         parse_config(minimal_config)
+
+
+def test_seeds_stream_pairs_selector_and_stream_seeds(minimal_config):
+    minimal_config["seeds"] = "stream"
+    minimal_config["streams"][0]["seeds"] = [4, 7]
+    cfg = parse_config(minimal_config)
+    assert {(run.stream_seed, run.seed) for run in cfg.runs} == {(4, 4), (7, 7)}
+    assert "sudden-s7__cold__ds-ts__seed7" in cfg.run_ids

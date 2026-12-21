@@ -127,7 +127,7 @@ evaluation:                    # optional; these are the defaults
   par_factor: 10.0
   result_mode: best_of_scheduled   # or: primary
 
-seeds: [0, 1, 2]               # selector seeds
+seeds: [0, 1, 2]               # selector seeds; `seeds: stream` = the stream seed (one run per stream)
 
 protocols:
   - {name: warm200, type: warm, n_warmstart: 200}
@@ -235,6 +235,14 @@ instances are ordered (see `configs/example_sat12_switching.yaml` and ASF's
 `nclauses / nvars`) or `key: {runtime: [algorithms] | all, agg: max}`, with
 optional `ascending` and `jitter`. Clusters are always computed with seed 0,
 so a cluster id means the same cluster for every stream seed.
+
+`bin_packing` can also replay fixed streams instead of building them:
+`params: {root: ..., order: <csv>}` (no `drift` block). The CSV has the columns
+`seed, instance_id, segment` in stream order; the stream seed picks the rows,
+drift points are where `segment` changes, and instances may repeat (a repeat
+gets the id `<id>~1`, `<id>~2`, ...).
+`configs/rook_orders/` holds Rook et al.'s exact 150 streams, exported from
+their result cache with `scripts/export_rook_orders.py`.
 
 `bin_packing` reads Rook et al.'s instances (`BppInstances/E_120_N_40_60` is
 the set their code uses). Its performance is a quality, so every method on it
@@ -376,7 +384,7 @@ python -m oas_experiments.run <config> --run-id <id> --final
 
 To move the pin, push the ASF commit, change the hash in the
 `asf[online,aslib] @ git+...@<hash>` line of `pyproject.toml` and commit. The pin
-points at `online-selection` with all Phase 1 packages merged (`ae9fcb5`).
+points at `online-selection` (`92be13b`: bin packing, all gates).
 
 ## Tests
 

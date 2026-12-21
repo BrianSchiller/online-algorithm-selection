@@ -81,3 +81,47 @@ def test_selectors_must_maximize(minimal_config: dict) -> None:
     minimal_config["methods"][1]["selector"]["params"]["maximize"] = True
     run = _ds_ts_run(minimal_config)
     assert build_selector(run, stream).maximize
+
+
+def test_order_file_replays_a_fixed_stream(minimal_config: dict, tmp_path) -> None:
+    order = pd.DataFrame(
+        {
+            "seed": [3] * 5 + [4] * 2,
+            "instance_id": ["E_BF0001", "E_FF0002", "E_NF0003", "E_BF0001", "E_FF0002"]
+            + ["E_WF0000", "E_BF0000"],
+            "segment": [0, 0, 1, 1, 0, 0, 0],
+        }
+    )
+    path = tmp_path / "order.csv.gz"
+    order.to_csv(path, index=False)
+    raw = _config(minimal_config)
+    raw["streams"][0]["params"]["order"] = str(path)
+    raw["streams"][0]["seeds"] = [3]
+    stream = build_stream(parse_config(raw).runs[0])
+    # repeats get unique ids, drift points are where the segment changes
+    assert stream.features.index.tolist() == [
+        "E_BF0001",
+        "E_FF0002",
+        "E_NF0003",
+        "E_BF0001~1",
+        "E_FF0002~1",
+    ]
+    assert stream.drift_points == (2, 4)
+    assert stream.performance.loc["E_BF0001~1", "BF"] == 0.9
+
+
+def test_order_file_errors(minimal_config: dict, tmp_path) -> None:
+    path = tmp_path / "order.csv"
+    pd.DataFrame({"seed": [0], "instance_id": ["nope"], "segment": [0]}).to_csv(
+        path, index=False
+    )
+    raw = _config(minimal_config, {"builder": "sorted", "params": {"key": {}}})
+    raw["streams"][0]["params"]["order"] = str(path)
+    with pytest.raises(ValueError, match="not both"):
+        build_stream(parse_config(raw).runs[0])
+    del raw["streams"][0]["drift"]
+    with pytest.raises(ValueError, match="unknown instances"):
+        build_stream(parse_config(raw).runs[0])
+    raw["streams"][0]["seeds"] = [7]
+    with pytest.raises(ValueError, match="no stream for seed 7"):
+        build_stream(parse_config(raw).runs[0])

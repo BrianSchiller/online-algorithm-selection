@@ -12,7 +12,7 @@ dependencies = [
   # ASF is pinned by commit hash. `--final` runs refuse to start unless the
   # imported ASF is at exactly this commit (see README, "Final runs").
   # For development, install the local clone on top: pip install -e ../asf
-  "asf[online,aslib] @ git+https://github.com/BrianSchiller/asf@ae9fcb518deec14762129b15a7eff0594026cecf",
+  "asf[online,aslib] @ git+https://github.com/BrianSchiller/asf@92be13b1f02d980b902117c5ec2bbffa954fc436",
   "numpy",
   "pandas",
   "pyyaml",

@@ -7,10 +7,12 @@
 # Adjust the resources below to the cluster. Runs replay stored runtimes, so a
 # run needs one core; memory and time depend on the selector (random forests
 # with 500 trees are the slowest).
+# Environment variables override these lines per submission, e.g.
+#   SBATCH_TIMELIMIT=01:00:00 bash scripts/submit.sh configs/rook_bpp.yaml
 #SBATCH --job-name=oas
 #SBATCH --cpus-per-task=1
 #SBATCH --mem-per-cpu=4G
-#SBATCH --time=04:00:00
+#SBATCH --time=24:00:00
 #SBATCH --output=logs/%x-%A_%a.out
 
 set -euo pipefail
