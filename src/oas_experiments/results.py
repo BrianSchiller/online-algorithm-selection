@@ -29,6 +29,8 @@ from oas_experiments import io
 from oas_experiments.analysis.metrics import DETECTION_TOLERANCE
 
 SUPPORTED_SCHEMA_VERSIONS = (1,)
+# Hundreds of bytes per step and only used for single runs (the explorer).
+LARGE_COLUMNS = ["scores", "rival_probs"]
 
 _TOTALS = {
     "total_user_cost": "user_cost",
@@ -258,7 +260,7 @@ def load_experiment(experiment_dir: str | Path) -> ExperimentResults:
         result = scored_part(result, score_from(meta))
         meta = result.meta
         rows.append(_run_row(result, meta))
-        frame = result.steps.copy()
+        frame = result.steps.drop(columns=LARGE_COLUMNS, errors="ignore")
         frame.insert(0, "run_id", path.name)
         frames.append(frame)
     return ExperimentResults(

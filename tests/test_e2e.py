@@ -10,7 +10,7 @@ from conftest import EXAMPLE_CONFIG, FIXTURE_RESULTS
 from oas_experiments import io, run
 from oas_experiments import list as list_cli
 from oas_experiments.config import load_config
-from oas_experiments.results import load_experiment
+from oas_experiments.results import LARGE_COLUMNS, load_experiment
 
 
 def test_example_config_end_to_end(tmp_path, capsys):
@@ -43,7 +43,7 @@ def test_example_config_end_to_end(tmp_path, capsys):
     assert by_protocol["warm"].tolist() == [300]
     assert by_protocol["cold"].tolist() == [400]
     assert len(steps) == 9 * 300 + 6 * 400
-    assert set(STEP_COLUMNS) <= set(steps.columns)
+    assert set(STEP_COLUMNS) - set(LARGE_COLUMNS) <= set(steps.columns)
 
     runs_per_instance = runs.groupby("method")["mean_runs_per_instance"].mean()
     assert runs_per_instance["rook-pairwise"] == 2.0  # always one extra run

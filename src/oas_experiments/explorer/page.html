@@ -1,0 +1,191 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Round explorer</title><link rel="icon" href="data:,">
+<link rel="stylesheet" href="uPlot.css"><style>
+*{box-sizing:border-box}body{margin:0;padding:16px 28px;font:14px/1.4 system-ui,sans-serif;color:#1a1a1a;background:#fff}
+.bar{display:flex;gap:14px;align-items:center;flex-wrap:wrap}h1{font-size:18px;font-weight:600;margin:0 auto 0 0}
+select,input[type=number],button{font:inherit;padding:4px 10px;border:1px solid #ccc;border-radius:6px;background:#fff;color:inherit}
+button[aria-pressed=true]{background:#1a1a1a;color:#fff;border-color:#1a1a1a}
+input[type=range]{flex:1;min-width:200px;accent-color:#1a1a1a}input[type=number]{width:84px}
+#hint{color:#666;font-size:12px;margin:0 0 10px}#key{display:flex;flex-wrap:wrap;gap:6px 20px;margin:12px 0 4px;font-size:12px;color:#444}#key svg{vertical-align:-3px;margin-right:6px}
+#head{display:block}#scroll{overflow-y:scroll;border-top:1px solid #ccc;border-bottom:1px solid #ccc}#cv{position:sticky;top:0;display:block}
+#tip{position:fixed;display:none;pointer-events:none;background:#fff;border:1px solid #ccc;border-radius:6px;padding:8px 12px;font-size:12px;box-shadow:0 2px 8px #0002;z-index:9}
+#tip td{padding:0 10px 0 0;font-variant-numeric:tabular-nums}#tip td.n{text-align:right}#tip b{font-weight:600}.u-select{background:#0001}#note{color:#8a4b00;font-size:13px;margin:0 0 10px}#note:empty{display:none}
+#top{position:relative}#marks button{position:absolute;top:208px;width:26px;height:22px;margin-left:-13px;padding:0;line-height:0;cursor:pointer}#marks button:hover{border-color:#1a1a1a}
+#around{display:grid;grid-template-rows:0fr;transition:grid-template-rows .2s,margin .2s}#around>div{overflow:hidden;min-height:0}#around.open{grid-template-rows:1fr;margin:0 0 14px}
+#around .bar{padding:10px 0 4px;border-top:1px solid #ddd}#a-title{margin-right:auto}#a-text{color:#666;font-size:12px;margin:0 0 6px}#a-size,#a-sig{font-size:12px}#b-scroll{overflow-x:auto;border-bottom:1px solid #ddd}#bars{display:block;position:sticky;left:0;cursor:pointer}
+@media(prefers-reduced-motion:reduce){#around{transition:none}}</style></head><body>
+<div class="bar"><h1>Round explorer</h1><span class="bar" id="pick"></span>
+<span><button data-c="roll" aria-pressed="true">Rolling regret</button> <button data-c="cum" aria-pressed="false">Cumulative</button></span>
+<label><input type="checkbox" id="others" checked> other methods</label></div>
+<div id="top"><div id="chart"></div><div id="marks"></div></div><div id="hint">Drag to zoom (the rounds follow), double-click to reset, click to jump. Dashed: true drift, grey area: gradual drift. Violet: drift signals. Blue area: rounds shown below. Bar icon: regret around that drift. <b id="over" aria-live="polite"></b></div>
+<div id="around" inert><div><div class="bar"><b id="a-title"></b>
+<span id="a-sig"><svg width="12" height="12"><path d="M1 2h10l-5 9z" fill="#6a1fd0"/></svg> drift signals <button id="a-prev" title="previous drift signal" aria-label="Previous drift signal">‹</button> <button id="a-next" title="next drift signal" aria-label="Next drift signal">›</button></span>
+<span id="a-size">Rounds on each side <button data-n="25">25</button> <button data-n="50">50</button> <button data-n="100">100</button> <button data-n="200">200</button> <input type="number" id="a-num" min="1" aria-label="Rounds on each side"></span>
+<button id="a-close" title="close (Esc)" aria-label="Close">✕</button></div>
+<div id="a-text" aria-live="polite"></div>
+<div id="b-scroll" tabindex="0" aria-label="Scroll through the rounds"><div id="b-pad"><canvas id="bars" role="img"></canvas></div></div></div></div>
+<div id="note" role="alert"></div>
+<div class="bar"><label for="sl">First round</label><input type="range" id="sl" min="0"><input type="number" id="num" min="0" aria-label="First round">
+<label>Jump to <select id="what"></select></label><span><button id="prev" title="previous (key p)">‹ prev</button> <button id="next" title="next (key n)">next ›</button></span>
+<span><button data-v="lanes" aria-pressed="true">Lanes</button> <button data-v="rank" aria-pressed="false">Ranking</button></span></div>
+<div id="key">
+<span><svg width="34" height="14"><rect width="34" height="14" fill="#0072B2"/></svg>chosen, ran</span>
+<span><svg width="34" height="14"><rect x="1" y="1" width="32" height="12" fill="#0072B233" stroke="#0072B2" stroke-width="2"/></svg>extra run</span>
+<span><svg width="34" height="14"><rect y="4" width="24" height="6" fill="#c9c9c9"/></svg>did not run; longer = closer to being chosen (top 5)</span>
+<span><svg width="14" height="14"><circle cx="7" cy="7" r="3.5" fill="#1a1a1a"/></svg>best solver</span>
+<span><svg width="14" height="14"><path d="M3.5 3.5l7 7m0-7l-7 7" stroke="#1a1a1a" stroke-width="1.8"/></svg>ran, but timed out</span>
+<span><svg width="14" height="14"><path d="M2 3h10l-5 9z" fill="#6a1fd0"/></svg>drift signal</span>
+<span><svg width="14" height="14"><circle cx="7" cy="7" r="4" fill="none" stroke="#555" stroke-width="1.5"/></svg>retrain</span>
+<span><svg width="34" height="14"><defs><pattern id="h" width="6" height="6" patternUnits="userSpaceOnUse"><path d="M-1 7L7-1" stroke="#fff9" stroke-width="1.2"/></pattern></defs><path d="M0 2h34v10H0z" fill="#c62828"/><path d="M0 2h34v10H0z" fill="url(#h)"/></svg>not solved, but solvable</span>
+<span><svg width="34" height="14"><path d="M0 2h34v10H0z" fill="#c9c9c9"/><path d="M0 2h34v10H0z" fill="url(#h)"/></svg>no solver finishes</span></div>
+<canvas id="head" role="img" aria-label="Solver names above their lanes"></canvas>
+<div id="scroll"><canvas id="cv" role="img" aria-label="Rounds: solvers that ran, runners-up, best solver and regret"></canvas><div id="pad"></div></div><div id="tip"></div>
+<script src="uPlot.js"></script><script>
+// The report's first 7 colours, then ones as different as possible, above all from their neighbours.
+const PAL=["#0072B2","#E69F00","#009E73","#D55E00","#56B4E9","#CC79A7","#882255","#206620","#EE88EE","#8820AA","#20CC20",
+ "#CC20EE","#444488","#66CC88","#EE2088","#2020EE","#668820","#CCAAAA","#8820EE","#884420","#88CC20","#AA66EE",
+ "#CC2020","#20AA20","#4466EE","#EE2044","#206666","#AAAAEE","#EE6666","#4420CC","#20AAAA","#EE66CC"];
+const RED="#c62828",VIOLET="#6a1fd0",INK="#1a1a1a",GREY="#c9c9c9",H=18,NEAR=5,LX=104,RW=190,$=q=>document.querySelector(q);
+const val=v=>D.cutoff?Math.round(v)+" s":String(+v.toPrecision(3)); // seconds, or quality if there is no cutoff
+const SHORT=new Intl.NumberFormat("en",{notation:"compact",maximumFractionDigits:3});
+const FIELDS={stream:"Stream",stream_seed:"Stream seed",protocol:"Protocol",method:"Method",seed:"Seed"};
+let RUNS,D,OTHERS=[],first=100,view="lanes",curve="roll",plot,W,VH,lw,failedFill,unsolvableFill;
+const color=a=>PAL[D.lanes.indexOf(a)%PAL.length];
+// closeness in [0,1]: 1 = top score of the round, 0 = median solver or worse
+function closeness(s){const v=s.filter(x=>x!==null).sort((a,b)=>a-b),n=v.length;if(!n)return s.map(()=>0);
+ const med=(v[(n-1)>>1]+v[n>>1])/2,max=v[n-1];return s.map(x=>x===null||max<=med?0:Math.max(0,(x-med)/(max-med)))}
+function round(i){const near=closeness(D.scores?.[i]??D.algorithms.map(()=>null)),ran=new Map(D.runs[i]);
+ const next=[...near.keys()].filter(a=>!ran.has(a)&&near[a]>0).sort((a,b)=>near[b]-near[a]).slice(0,NEAR);
+ return{near,ran,next,chosen:D.primary[i],best:D.best[i]}}
+function canvas(c,h){const r=devicePixelRatio||1;c.width=W*r;c.height=h*r;c.style.width=W+"px";c.style.height=h+"px";const g=c.getContext("2d");g.setTransform(r,0,0,r,0,0);return g}
+function hatch(color){const p=document.createElement("canvas");p.width=p.height=6;const q=p.getContext("2d");q.fillStyle=color;q.fillRect(0,0,6,6);
+ q.strokeStyle="#fff9";q.lineWidth=1.2;q.beginPath();q.moveTo(-1,7);q.lineTo(7,-1);q.stroke();return q.createPattern(p,"repeat")}
+function layout(){const s=$("#scroll");VH=Math.max(400,Math.floor((innerHeight-536)/H)*H)+15*H;s.style.height=VH+"px";W=s.clientWidth;lw=Math.min(96,(W-LX-RW-24)/D.lanes.length);
+ canvas($("#cv"),VH);$("#cv").style.marginBottom=-VH+"px";$("#pad").style.height=(D.primary.length-1)*H+VH+"px";
+ failedFill=hatch(RED);unsolvableFill=hatch(GREY)}
+function head(){const h=view==="lanes"?108:22,g=canvas($("#head"),h);g.font="11px system-ui";g.fillStyle="#666";g.textAlign="right";g.fillText("round",42,h-6);g.fillText("runs",LX-10,h-6);g.textAlign="left";
+ g.fillText(D.cutoff?`regret, 0 to ${D.cutoff-1} s`:"regret",W-RW,h-6);
+ if(view==="rank"){g.fillText("solvers that ran, then the closest others",LX,h-6);return}
+ D.lanes.forEach((a,l)=>{const x=LX+l*lw+lw/2;g.save();g.translate(x-2,h-14);g.rotate(-.96);g.fillStyle="#444";g.fillText(D.algorithms[a],0,0);g.restore();g.fillStyle=color(a);g.fillRect(LX+l*lw+1,h-8,lw-4,5)})}
+async function get(url){const r=await fetch(url);if(!r.ok)throw Error(`${url}: ${r.status}`);return r.json()}
+let wanted;
+async function load(run){wanted=run.id;picker(run);$("#note").textContent="Loading ...";const q="?id="+encodeURIComponent(run.id);
+ try{const d=await get("api/run"+q);if(wanted!==run.id)return;D=d;OTHERS=[];
+  $("#note").textContent=D.scores?"":"This run has no saved scores, so solvers that did not run show no grey bars.";
+  $("#sl").max=$("#num").max=D.primary.length-1;layout();head();targets();marks();draw_chart();go(first);
+  const o=await get("api/curves"+q);if(wanted!==run.id)return;OTHERS=o;draw_chart()}
+ catch(e){if(wanted===run.id)$("#note").textContent="Could not load the run: "+e.message}}
+// one list per field with several values; changing one keeps as much of the rest as possible
+function picker(run){$("#pick").replaceChildren(...Object.entries(FIELDS).flatMap(([f,name])=>{const values=[...new Set(RUNS.map(r=>r[f]))];if(values.length<2)return[];
+ const l=document.createElement("label"),s=document.createElement("select");s.id="f-"+f;l.append(name+" ",s);values.forEach(v=>s.add(new Option(v,v,false,v===run[f])));
+ s.onchange=()=>{const v=values[s.selectedIndex],score=r=>Object.keys(FIELDS).filter(k=>r[k]===run[k]).length;load(RUNS.filter(r=>r[f]===v).reduce((a,b)=>score(b)>score(a)?b:a))};return[l]}))}
+// rounds worth a look; only kinds that occur in this run
+let TARGETS;
+function targets(){const n=[...D.primary.keys()],max=Math.max(...D.regret);TARGETS={"drift signal":D.signals,"true drift":D.drift,"extra run":n.filter(i=>D.runs[i].length>1),
+ [D.cutoff?"not solved":"high regret"]:n.filter(i=>D.cutoff?D.failed[i]:max>0&&D.regret[i]>=max/2),"retrain":D.retrains};
+ const s=$("#what"),old=s.value,names=Object.keys(TARGETS).filter(k=>TARGETS[k].length);s.replaceChildren(...names.map(k=>new Option(k,k,false,k===old)))}
+function jump(dir){const t=TARGETS?.[$("#what").value]??[],k=dir>0?t.find(i=>i>first):t.findLast(i=>i<first);if(k!==undefined)go(k)}
+function go(k){first=Math.max(0,Math.min(D.primary.length-1,Math.round(k)||0));$("#sl").value=$("#num").value=first;const s=$("#scroll");if(Math.round(s.scrollTop/H)!==first)s.scrollTop=first*H;rows();bars();plot&&plot.redraw(false);
+ clearTimeout(go.t);go.t=setTimeout(()=>history.replaceState(null,"","#"+new URLSearchParams({run:D.id,round:first})),150)}
+function draw_chart(){const n=D.regret.length,x=[...Array(n).keys()],others=$("#others").checked?OTHERS:[],key=curve==="cum"?"cumulative":"rolling";
+ const zoom=plot&&plot.run===D.id&&{min:plot.scales.x.min,max:plot.scales.x.max};$("#over").textContent="";
+ plot&&plot.destroy();let px=0;
+ plot=new uPlot({width:W,height:230,scales:{x:{time:false}},legend:{show:false},cursor:{drag:{x:true,y:false},focus:{prox:12}},focus:{alpha:1},
+  axes:[{stroke:"#666",grid:{show:false}},{stroke:"#666",size:64,grid:{stroke:"#eee"},values:(u,v)=>v.map(x=>SHORT.format(x))}],series:[{},...others.map(()=>({stroke:"#bbb",width:1})),{stroke:INK,width:1.5}],
+  hooks:{drawClear:[u=>{const g=u.ctx,b=u.bbox,X=v=>u.valToPos(v,"x",true);g.save();g.beginPath();g.rect(b.left,b.top,b.width,b.height);g.clip();
+   g.fillStyle="#0000000d";for(const [a,z] of D.transitions)g.fillRect(X(a),b.top,X(z)-X(a),b.height);
+   g.fillStyle="#0072B222";g.fillRect(X(first),b.top,Math.max(2,X(first+VH/H)-X(first)),b.height);
+   g.strokeStyle="#888";g.setLineDash([5,4]);for(const p of D.drift){g.beginPath();g.moveTo(X(p),b.top);g.lineTo(X(p),b.top+b.height);g.stroke()}
+   g.setLineDash([]);g.fillStyle=VIOLET;const q=devicePixelRatio||1,y=b.top+b.height;for(const p of D.signals){const x=X(p);g.globalAlpha=.45;g.fillRect(x-q/2,b.top,q,b.height);g.globalAlpha=1;g.beginPath();g.moveTo(x-5*q,y-9*q);g.lineTo(x+5*q,y-9*q);g.lineTo(x,y);g.fill()}g.restore()}],
+   draw:[place],
+   setSeries:[(u,i)=>$("#over").textContent=i&&others[i-1]?`Line under the cursor: ${others[i-1].method}`:""],
+   setSelect:[u=>{if(u.select.width>3)go(Math.ceil(u.posToVal(u.select.left,"x")))}],
+   ready:[u=>{u.over.addEventListener("mousedown",e=>px=e.clientX);u.over.addEventListener("click",e=>{if(Math.abs(e.clientX-px)<4)go(u.posToVal(e.offsetX,"x"))})}]}},[x,...others.map(o=>o[key]),D[key]],$("#chart"));plot.run=D.id;zoom&&plot.setScale("x",zoom)}
+const worst=()=>D.cutoff?D.cutoff-1:Math.max(...D.regret)||1; // where the regret bars end
+// Regret around a drift point: opened by the icon under it in the chart.
+let drift=null,size=50,solvable=[],shown=[],hover=-1; // shown: {i, x} per bar
+const BL=64,BT=22,BH=150; // left, top and height of the bars
+const bar_width=()=>(W-BL-10)/(2*size),slot=i=>{const k=solvable.findIndex(x=>x>=i);return k<0?solvable.length:k};
+function marks(){solvable=[...D.regret.keys()].filter(i=>D.best[i]!==null);$("#a-sig").hidden=!D.signals.length;
+ $("#marks").replaceChildren(...D.drift.map(p=>{const b=document.createElement("button");b.dataset.p=p;b.title=`regret around the drift at round ${p}`;b.setAttribute("aria-label",b.title);
+  b.innerHTML='<svg width="14" height="12"><path d="M2 12V7M5.3 12V4M8.7 12V9M12 12V1" stroke="currentColor" stroke-width="2"/></svg>';b.onclick=()=>open_bars(drift===p?null:p);return b}));open_bars(D.drift.includes(drift)?drift:null)}
+function place(u){for(const b of $("#marks").children){const x=u.valToPos(+b.dataset.p,"x");b.hidden=x<0||x>u.over.clientWidth;b.style.left=u.over.offsetLeft+x+"px"}}
+function open_bars(p){const moved=p!==drift;drift=p;hover=-1;for(const b of $("#marks").children)b.setAttribute("aria-pressed",+b.dataset.p===p);
+ const a=$("#around");a.classList.toggle("open",p!==null);a.inert=p===null;if(moved&&p!==null)center(p);else bars()}
+function center(i){$("#b-pad").style.width=W+Math.max(0,solvable.length-2*size)*bar_width()+"px";$("#b-scroll").scrollLeft=(slot(i)-size)*bar_width();bars()}
+const middle=()=>shown[Math.min(size,shown.length-1)]?.i??drift;
+function resize(n){const m=middle();size=Math.max(1,Math.min(1000,Math.round(n)||50));$("#a-num").value=size;document.querySelectorAll("[data-n]").forEach(b=>b.setAttribute("aria-pressed",+b.dataset.n===size));if(drift!==null){hover=-1;center(m)}}
+// the previous / next drift signal, seen from the middle of the bars
+function signal(dir){const m=slot(middle()),t=dir>0?D.signals.find(i=>slot(i)>m):D.signals.findLast(i=>slot(i)<m);if(t!==undefined)center(t)}
+function bars(){if(drift===null)return;const p=drift,g=canvas($("#bars"),BT+BH+24),top=worst(),w=bar_width(),base=BT+BH;
+ const start=Math.max(0,Math.min(solvable.length-2*size,Math.round($("#b-scroll").scrollLeft/w)));
+ shown=solvable.slice(start,start+2*size).map((i,k)=>({i,x:BL+k*w}));
+ const at=i=>{const k=slot(i)-start;return k<0||k>shown.length||!k&&i<shown[0].i&&start?null:BL+k*w}; // left edge of a round; null if out of sight
+ g.font="11px system-ui";g.textBaseline="middle";g.textAlign="right";
+ for(const f of[0,.5,1]){const y=base-BH*f;g.fillStyle="#eee";g.fillRect(BL,y,W-BL-10,1);g.fillStyle="#666";g.fillText(D.cutoff?Math.round(top*f):SHORT.format(top*f),BL-8,y)}
+ const gap=w>4?1.5:w>2?.5:0;
+ shown.forEach(({i,x},k)=>{if(i>=first&&i<first+VH/H){g.fillStyle="#0072B222";g.fillRect(x,BT,w,BH)}
+  if(D.transitions.some(([a,z])=>a<=i&&i<z)){g.fillStyle="#0000000d";g.fillRect(x,BT,w,BH)}
+  if(k===hover){g.fillStyle="#0000001a";g.fillRect(x,BT,w,BH)}
+  const h=D.failed[i]?BH:D.regret[i]?Math.max(1,BH*Math.min(1,D.regret[i]/top)):0;g.fillStyle=D.failed[i]?failedFill:"#555";g.fillRect(x+gap/2,base-h,w-gap,h)});
+ g.textAlign="center";const taken=[],edge=x=>Math.max(BL,Math.min(W-34,x));
+ for(const d of D.drift){const x=at(d);if(x===null)continue;taken.push(x);g.fillStyle=d===p?INK:"#888";g.fillRect(x-.75,BT-6,1.5,BH+11);g.fillText(`drift at ${d}`,edge(x),base+14)}
+ // on the bar of the round, or before the next bar if no solver finishes the round
+ let last=-99;for(const d of D.signals){let x=at(d);if(x===null)continue;if(solvable[slot(d)]===d)x+=w/2;
+  g.fillStyle="#fff";g.fillRect(x-2.5,BT-6,5,BH+6);g.fillStyle=VIOLET;g.fillRect(x-1.5,BT-6,3,BH+6);g.beginPath();g.moveTo(x-6,BT-9);g.lineTo(x+6,BT-9);g.lineTo(x,BT+1);g.fill();if(x-last>36){g.fillText(d,x,6);last=x}}
+ g.fillStyle="#666";const step=Math.max(1,Math.ceil(50/w)); // fixed rounds get the labels, so they move along
+ shown.forEach(({i,x},k)=>{if((start+k)%step===0&&taken.every(t=>Math.abs(x+w/2-t)>60))g.fillText(i,Math.min(W-14,x+w/2),base+14)});
+ const c=slot(p),about=(name,l)=>{const m=l.reduce((a,i)=>a+D.regret[i],0)/l.length,f=l.filter(i=>D.failed[i]).length;return l.length?`${name}: mean regret ${val(m)}`+(D.cutoff?`, ${f} of ${l.length} not solved`:` over ${l.length} rounds`):`${name}: no rounds`};
+ const seen=D.signals.find(i=>i>=p&&i<(D.drift.find(d=>d>p)??Infinity)),text=about("Before",solvable.slice(Math.max(0,c-size),c))+" · "+about("After",solvable.slice(c,c+size))
+  +(D.signals.length?seen===undefined?" · no signal before the next drift":` · first signal at ${seen} (+${seen-p})`:"");
+ $("#a-title").textContent=`Regret around the drift at round ${p}`;if($("#a-text").textContent!==text)$("#a-text").textContent=text;
+ $("#bars").setAttribute("aria-label",`Regret per round around the drift at ${p}, rounds without any solution left out. ${text}`)}
+function bar_at(e){const w=bar_width();return shown.findIndex(b=>e.offsetX>=b.x&&e.offsetX<b.x+w)}
+function rows(){const g=$("#cv").getContext("2d");g.clearRect(0,0,W,VH);g.textBaseline="middle";const bx=W-RW,bw=RW-10,top=worst();
+ for(let j=0;j*H<VH&&first+j<D.primary.length;j++){const i=first+j,y=j*H,m=y+H/2,r=round(i);
+  if(D.transitions.some(([a,z])=>a<=i&&i<z)){g.fillStyle="#0000000d";g.fillRect(0,y,LX-34,H)}
+  if(D.signals.includes(i)){g.fillStyle=VIOLET+"1f";g.fillRect(0,y,W,H)}
+  if(D.drift.includes(i)){g.fillStyle="#555";g.fillRect(0,y,W,1.5)}
+  g.font="11px system-ui";g.textAlign="right";g.fillStyle=i%10?"#999":INK;g.fillText(i,42,m);g.fillStyle=r.ran.size>1?INK:"#bbb";g.fillText(r.ran.size,LX-14,m);g.textAlign="left";
+  if(D.signals.includes(i)){g.fillStyle=VIOLET;g.beginPath();g.moveTo(48,y+5);g.lineTo(58,y+5);g.lineTo(53,y+14);g.fill()}
+  if(D.retrains.includes(i)){g.strokeStyle="#555";g.lineWidth=1.5;g.beginPath();g.arc(68,m,3.8,0,7);g.stroke()}
+  const cell=(x,w,a,label)=>{const won=a===r.chosen,ran=r.ran.has(a);
+   if(won){g.fillStyle=color(a);g.fillRect(x,y+2,w,H-4)}
+   else if(ran){g.fillStyle=color(a)+"33";g.fillRect(x,y+2,w,H-4);g.strokeStyle=color(a);g.lineWidth=2;g.strokeRect(x+1,y+3,w-2,H-6)}
+   else if(r.next.includes(a)){g.fillStyle=label?"#e4e4e4":GREY;const h=label?H-6:H-12;g.fillRect(x,m-h/2,Math.max(2,w*r.near[a]),h)}
+   const cx=label?x+w-9:x+w/2;
+   if(label){g.save();g.beginPath();g.rect(x,y,w-18,H);g.clip();g.font="11px system-ui";g.fillStyle=won?"#fff":ran?INK:"#666";g.fillText(D.algorithms[a],x+5,m+.5);g.restore()}
+   g.fillStyle=g.strokeStyle=won?"#fff":INK;
+   if(a===r.best){g.beginPath();g.arc(cx,m,3.2,0,7);g.fill()}
+   else if(ran&&r.ran.get(a)===null){g.lineWidth=1.6;g.beginPath();g.moveTo(cx-3,m-3);g.lineTo(cx+3,m+3);g.moveTo(cx+3,m-3);g.lineTo(cx-3,m+3);g.stroke()}};
+  if(view==="lanes")D.lanes.forEach((a,l)=>cell(LX+l*lw+1,lw-4,a));
+  else{const cw=112,fit=Math.floor((bx-LX-90)/cw),ran=[...r.ran.keys()],list=[...ran,...r.next].slice(0,fit);if(r.best!==null&&!list.includes(r.best)&&list.length<fit)list.push(r.best);
+   list.forEach((a,k)=>cell(LX+k*cw,cw-5,a,true));if(ran.length>fit){g.fillStyle="#666";g.fillText(`+${ran.length-fit} more`,LX+fit*cw+4,m)}}
+  if(D.best[i]===null||D.failed[i]){g.fillStyle=D.failed[i]?failedFill:unsolvableFill;g.fillRect(bx,y+4,bw,H-8)}
+  else{g.fillStyle="#555";g.fillRect(bx,y+5,D.regret[i]?Math.max(1,bw*Math.min(1,D.regret[i]/top)):0,H-10)}}}
+$("#cv").onmousemove=e=>{const i=first+Math.floor(e.offsetY/H);if(i<D.primary.length)tip(i,e)};
+function tip(i,e){const t=$("#tip"),r=round(i),A=D.algorithms,s=D.scores?.[i]??[];
+ const list=[...new Set([...r.ran.keys()].slice(0,6).concat(r.next,r.best!==null?[r.best]:[]))],more=r.ran.size-6;t.replaceChildren();
+ const add=(p,tag,text,cls)=>{const x=document.createElement(tag);x.textContent=text;if(cls)x.className=cls;p.append(x);return x};
+ add(t,"b",`Round ${i}: `);if(D.signals.includes(i))add(t,"span","drift signal, ").style.color=VIOLET;add(t,"span",D.best[i]===null?"no solver finishes":D.failed[i]?"not solved, but it was solvable":`regret ${val(D.regret[i])}`);add(t,"div",D.instance_id[i]+(D.uncertainty[i]===null?"":`, uncertainty ${+D.uncertainty[i].toFixed(2)}`)).style.color="#888";const tb=add(t,"table","");
+ const h=add(tb,"tr","");["solver","result",D.scores?D.unit:"",D.rival?"beats chosen":""].forEach(x=>add(h,"td",x).style.color="#888");
+ for(const a of list){const tr=add(tb,"tr","");add(tr,"td",A[a]+(a===r.best?" ●":""));add(tr,"td",(a===r.chosen?"chosen, ":r.ran.has(a)?"extra, ":"did not run")+(r.ran.has(a)?r.ran.get(a)===null?"timeout":val(r.ran.get(a)):""));add(tr,"td",s[a]==null?"–":+s[a].toPrecision(4),"n");const p=D.rival&&D.rival[i]?.[a];add(tr,"td",p==null?"":Math.round(p*100)+" %","n")}
+ if(more>0)add(t,"div",`and ${more} more extra runs`);
+ t.style.display="block";t.style.left=Math.min(e.clientX+16,innerWidth-t.offsetWidth-8)+"px";t.style.top=Math.min(e.clientY+14,innerHeight-t.offsetHeight-8)+"px"}
+$("#cv").onmouseleave=()=>$("#tip").style.display="none";
+$("#bars").onmousemove=e=>{const k=bar_at(e);if(k!==hover){hover=k;bars()}if(k<0)$("#tip").style.display="none";else tip(shown[k].i,e)};
+$("#bars").onmouseleave=()=>{hover=-1;bars();$("#tip").style.display="none"};
+$("#bars").onclick=e=>{const k=bar_at(e);if(k>=0)go(shown[k].i)};
+document.querySelectorAll("[data-n]").forEach(b=>b.onclick=()=>resize(+b.dataset.n));$("#a-num").onchange=e=>resize(+e.target.value);resize(50);
+$("#a-prev").onclick=()=>signal(-1);$("#a-next").onclick=()=>signal(1);
+$("#b-scroll").onscroll=()=>{hover=-1;$("#tip").style.display="none";bars()};
+// the wheel scrolls sideways; at either end it scrolls the page as usual
+$("#b-scroll").addEventListener("wheel",e=>{if(e.ctrlKey||Math.abs(e.deltaX)>Math.abs(e.deltaY))return;const b=e.currentTarget,old=b.scrollLeft;b.scrollLeft+=e.deltaMode?e.deltaY*30:e.deltaY;if(b.scrollLeft!==old)e.preventDefault()},{passive:false});
+$("#a-close").onclick=()=>open_bars(null);
+$("#scroll").onscroll=e=>{const k=Math.round(e.target.scrollTop/H);if(k!==first)go(k)};
+$("#sl").oninput=$("#num").onchange=e=>go(+e.target.value);
+onresize=()=>{if(!D)return;const m=middle();layout();if(drift!==null)center(m);head();plot.setSize({width:W,height:230});go(first)};
+document.querySelectorAll("[data-v],[data-c]").forEach(b=>b.onclick=()=>{b.parentNode.querySelectorAll("button").forEach(x=>x.setAttribute("aria-pressed",x===b));if(b.dataset.v){view=b.dataset.v;head();rows()}else{curve=b.dataset.c;draw_chart()}});
+$("#what").onchange=e=>e.target.blur();$("#others").onchange=draw_chart;$("#prev").onclick=()=>jump(-1);$("#next").onclick=()=>jump(1);
+onkeydown=e=>{if(e.key==="Escape"&&drift!==null)open_bars(null);if(e.ctrlKey||e.metaKey||e.altKey||e.target.matches("select,input[type=number]"))return;if(e.key==="n")jump(1);if(e.key==="p")jump(-1)};
+get("api/runs").then(r=>{RUNS=r;const h=new URLSearchParams(location.hash.slice(1));if(h.has("round"))first=+h.get("round")||0;load(RUNS.find(x=>x.id===h.get("run"))??RUNS[0])}).catch(e=>$("#note").textContent="Could not load the runs: "+e.message);
+</script></body></html>

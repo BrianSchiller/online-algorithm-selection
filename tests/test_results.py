@@ -9,6 +9,7 @@ from asf.online.evaluation import STEP_COLUMNS
 
 from conftest import FIXTURE_RESULTS
 from oas_experiments.results import (
+    LARGE_COLUMNS,
     ResultError,
     SchemaVersionError,
     flatten_params,
@@ -118,7 +119,8 @@ def test_flatten_params():
 def test_steps_frame_is_long_and_joins_on_run_id():
     results = load_experiment(EXPERIMENT)
     steps = results.steps
-    assert list(steps.columns) == ["run_id", *STEP_COLUMNS]
+    kept = [c for c in STEP_COLUMNS if c not in LARGE_COLUMNS]
+    assert list(steps.columns) == ["run_id", *kept]
     assert len(steps) == 4 * 40 + 6 * 30
     assert steps.groupby("run_id").size().to_dict() == (
         results.runs.set_index("run_id")["n_evaluated"].to_dict()

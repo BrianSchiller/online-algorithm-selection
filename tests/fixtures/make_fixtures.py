@@ -123,6 +123,12 @@ def make_result(run: RunSpec, truth: pd.DataFrame, config_hash: str) -> OnlineRe
                 "detector_seconds": float(rng.uniform(1e-5, 1e-4)) if two_runs else 0.0,
             }
         )
+        # Not drawn from rng, so the other columns keep their values.
+        top = float(f"{rows[-1]['pred_score']:.6g}")
+        others = [a for a in ALGORITHMS if a != primary]
+        scores = {primary: top, others[0]: top - 1, others[1]: None}
+        rows[-1]["scores"] = json.dumps(None if run.method == "static" else scores)
+        rows[-1]["rival_probs"] = "null"
     meta = dict(
         asf={
             "version": "0.1.8",

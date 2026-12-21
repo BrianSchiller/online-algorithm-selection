@@ -26,6 +26,7 @@ src/oas_experiments/
   results.py                load an experiment into DataFrames
   analysis/                 metrics.py, stats.py (see Metrics); plots.py, tables.py, style.py
   report.py                 python -m oas_experiments.report  (LaTeX/PDF report of an experiment)
+  explorer/                 python -m oas_experiments.explorer (single runs, round by round)
 scripts/                    SLURM job array (submit.sh, slurm_array.sh)
 tests/                      tests, schema-v1 fixture results
 results/                    <experiment>/<run id>/{meta.json, steps.parquet}  (not versioned)
@@ -283,7 +284,8 @@ The state of ASF itself is recorded by ASF as `meta.asf`.
   `selector_config`, and the selector parameters as `param.*` columns
   (`param.gamma`, `param.detector.chunk_size`).
 - `steps`: the per-step frames of all runs stacked, with `run_id` as the
-  first column. Join with `runs` on `run_id`.
+  first column. Join with `runs` on `run_id`. The large columns `scores` and
+  `rival_probs` are left out; the [explorer](#explorer) reads them per run.
 
 Incomplete run directories are skipped with a warning.
 
@@ -367,6 +369,48 @@ Segments are the stretches between drift points (`metrics.segments`,
 drift block, dropping leading entries that the warm start used up, and `S1 ..
 Sn` otherwise. The per-segment closed gap uses the SBS of the whole stream.
 
+## Explorer
+
+An interactive page to look into single runs, round by round:
+
+```
+python -m oas_experiments.explorer results/test_sat12
+```
+
+It opens `http://127.0.0.1:8765/` (`--port`, `--no-browser`; stop with
+Ctrl+C) and reads the results directly, so restart it to see new runs. On top
+is the regret of the run, with the other methods of the same stream in grey;
+drag to zoom, click to jump. Below is one row per instance:
+
+| mark | meaning |
+| --- | --- |
+| filled block | chosen solver |
+| outlined block | extra run |
+| thin grey bar | did not run; longer = closer to being chosen (the closest five) |
+| dot | best solver (a solver that ran, if several are equally good) |
+| cross | ran, but timed out |
+| bar on the right | regret, from 0 to cutoff - 1; hatched red if the instance was solvable but not solved, hatched grey if no solver finishes |
+
+The bar icon under a drift point in the chart opens the regret per round before
+and after that drift: the closest 50 instances on each side (or another number),
+without those that no solver finishes. Scroll (wheel or scroll bar) to move
+through the whole run; drift signals are marked in violet, and the arrows next to
+"drift signals" go from one to the next. Click a bar to jump to its round. The
+panel stays open when you switch the method.
+
+Closeness is scaled within each round (1 = highest score, 0 = median or
+lower) and is not a probability; the tooltip shows the saved scores. Solvers
+are ordered by how often they are best or chosen, over all methods of the
+stream. Keys `n` / `p` jump to the next / previous round of the kind chosen
+under "Jump to", and the address keeps run and round, so it works as a link.
+
+Grey bars need the columns `scores` and `rival_probs`, which ASF saves since
+`b94df72`; older results show everything else. Rounds are numbered as in the
+report (`score_from` included), but a curve is one run, not a mean over seeds.
+
+The chart uses [uPlot](https://github.com/leeoniya/uPlot) 1.6.32 (MIT), whose
+files are in the package.
+
 ## Final runs
 
 Results that go into the thesis must be traceable to committed code:
@@ -384,7 +428,7 @@ python -m oas_experiments.run <config> --run-id <id> --final
 
 To move the pin, push the ASF commit, change the hash in the
 `asf[online,aslib] @ git+...@<hash>` line of `pyproject.toml` and commit. The pin
-points at `online-selection` (`92be13b`: bin packing, all gates).
+points at `online-selection` (`b94df72`: saves the scores of all solvers).
 
 ## Tests
 
